@@ -164,6 +164,14 @@ func (s *Session) readLoop(sf *Subflow) {
 			if st := s.getStream(f.StreamID); st != nil {
 				st.onAck(f.Seq)
 			}
+		case FrameAckBatch:
+			for off := 0; off+8 <= len(f.Payload); off += 8 {
+				sid := binary.BigEndian.Uint32(f.Payload[off : off+4])
+				seq := binary.BigEndian.Uint32(f.Payload[off+4 : off+8])
+				if st := s.getStream(sid); st != nil {
+					st.onAck(seq)
+				}
+			}
 		case FrameWindow:
 			if st := s.getStream(f.StreamID); st != nil {
 				st.onWindow(f.Extra)

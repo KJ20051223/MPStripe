@@ -24,8 +24,9 @@ const (
 	FrameRst    byte = 0x05
 	FramePing   byte = 0x06
 	FramePong   byte = 0x07
-	FrameHello  byte = 0x08
-	FrameWindow byte = 0x09
+	FrameHello    byte = 0x08
+	FrameWindow   byte = 0x09
+	FrameAckBatch byte = 0x0A
 
 	TargetDefault byte = 1
 	TargetDirect  byte = 4

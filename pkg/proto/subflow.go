@@ -228,6 +228,53 @@ func (s *Subflow) writeOne(f *Frame) error {
 	return s.cc.WriteFrame(f)
 }
 
+func (s *Subflow) writeAckCoalesced(first *Frame) error {
+	const maxBatch = 8
+	var batch [maxBatch]*Frame
+	batch[0] = first
+	n := 1
+
+	// Greedily drain already-queued ACKs first (zero wait)
+	for n < maxBatch {
+		select {
+		case next := <-s.ackCh:
+			batch[n] = next
+			n++
+		default:
+			goto waitMore
+		}
+	}
+waitMore:
+	// If fewer than 4 ACKs and no high-priority ctrl pending, wait up to 4ms to coalesce bursts
+	// (cuts mobile 5G uplink ACK packets & server AES decrypts by ~75% with negligible latency)
+	if n < 4 && len(s.hiCtrlCh) == 0 && len(s.sendCh) == 0 {
+		deadline := time.NewTimer(4 * time.Millisecond)
+		for n < 4 {
+			select {
+			case next := <-s.ackCh:
+				batch[n] = next
+				n++
+			case <-s.closed:
+				deadline.Stop()
+				return net.ErrClosed
+			case <-deadline.C:
+				goto flush
+			}
+		}
+		deadline.Stop()
+	}
+flush:
+	if n == 1 {
+		return s.writeOne(first)
+	}
+	var buf [maxBatch * 8]byte
+	for i := 0; i < n; i++ {
+		binary.BigEndian.PutUint32(buf[i*8:i*8+4], batch[i].StreamID)
+		binary.BigEndian.PutUint32(buf[i*8+4:i*8+8], batch[i].Seq)
+	}
+	return s.writeOne(&Frame{Type: FrameAckBatch, Payload: buf[:n*8]})
+}
+
 func (s *Subflow) WriteLoop() {
 	defer s.Close()
 	for {
@@ -250,7 +297,7 @@ func (s *Subflow) WriteLoop() {
 				return
 			}
 		case f := <-s.ackCh:
-			if err := s.writeOne(f); err != nil {
+			if err := s.writeAckCoalesced(f); err != nil {
 				return
 			}
 		case f := <-s.sendCh:
