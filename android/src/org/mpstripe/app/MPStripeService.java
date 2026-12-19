@@ -16,8 +16,9 @@ public class MPStripeService extends Service {
 
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private final SilentKeepAliveTrack silentAudio = new SilentKeepAliveTrack();
     private ConnectivityManager.NetworkCallback netCb;
-    private volatile Network lastNetwork = null;
+    private volatile String lastLinkSig = null;
     private volatile long lastNetSwitchMs = 0;
 
     @Override
@@ -48,10 +49,16 @@ public class MPStripeService extends Service {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(1, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1, n,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                                | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(1, n);
+            }
+        } catch (Throwable t) {
+            try { startForeground(1, n); } catch (Throwable ignored) {}
         }
     }
 
@@ -78,6 +85,7 @@ public class MPStripeService extends Service {
             String err = NativeCore.start("127.0.0.1:28080", cfg.getAbsolutePath());
             isRunning = (err == null || err.isEmpty());
         }
+        silentAudio.start();
         registerNetworkWatch();
     }
 
@@ -86,20 +94,31 @@ public class MPStripeService extends Service {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build();
             netCb = new ConnectivityManager.NetworkCallback() {
-                @Override public void onAvailable(Network network) {
-                    if (network == null) return;
-                    if (lastNetwork == null) {
-                        lastNetwork = network;
-                        return; // initial callback on registration, do NOT drop healthy links
+                @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) {
+                    if (network == null || lp == null) return;
+                    String sig = network.toString() + "|" + lp.getInterfaceName() + "|" + lp.getLinkAddresses();
+                    if (lastLinkSig == null) {
+                        lastLinkSig = sig;
+                        return;
                     }
-                    if (!network.equals(lastNetwork)) {
-                        lastNetwork = network;
+                    if (!sig.equals(lastLinkSig)) {
+                        lastLinkSig = sig;
+                        triggerReconnect();
+                    }
+                }
+                @Override public void onLost(Network network) {
+                    if (network != null && lastLinkSig != null && lastLinkSig.startsWith(network.toString() + "|")) {
+                        lastLinkSig = "lost";
                         triggerReconnect();
                     }
                 }
             };
-            cm.registerDefaultNetworkCallback(netCb);
+            cm.registerNetworkCallback(req, netCb);
         } catch (Exception ignored) {}
     }
 
@@ -122,6 +141,7 @@ public class MPStripeService extends Service {
             netCb = null;
         }
         try { NativeCore.stop(); } catch (Throwable ignored) {}
+        silentAudio.stop();
         if (wifiLock != null && wifiLock.isHeld()) { wifiLock.release(); wifiLock = null; }
         if (wakeLock != null && wakeLock.isHeld()) { wakeLock.release(); wakeLock = null; }
     }

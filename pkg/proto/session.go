@@ -249,7 +249,46 @@ func (s *Session) OpenStream(target byte, targetAddr string) (*Stream, error) {
 		s.removeStream(id)
 		return nil, ErrNoSubflow
 	}
+	// On active demand, if no subflow heard from peer in >6s (e.g. silent Wi-Fi/5G switch),
+	// probe immediately and drop dead links within 2s instead of waiting 25s.
+	go s.fastProbeIfStale()
 	return st, nil
+}
+
+func (s *Session) fastProbeIfStale() {
+	nowMs := time.Now().UnixMilli()
+	s.sfMu.RLock()
+	var latestRx int64
+	for _, sf := range s.subflows {
+		if sf.IsAlive() {
+			if t := sf.lastRxTs.Load(); t > latestRx {
+				latestRx = t
+			}
+		}
+	}
+	if latestRx == 0 || nowMs-latestRx < 6_000 {
+		s.sfMu.RUnlock()
+		return
+	}
+	for _, sf := range s.subflows {
+		if sf.IsAlive() {
+			sf.SendPing()
+		}
+	}
+	s.sfMu.RUnlock()
+
+	time.Sleep(2 * time.Second)
+	s.sfMu.RLock()
+	var stale []*Subflow
+	for _, sf := range s.subflows {
+		if sf.IsAlive() && sf.lastRxTs.Load() <= latestRx {
+			stale = append(stale, sf)
+		}
+	}
+	s.sfMu.RUnlock()
+	for _, sf := range stale {
+		sf.Close()
+	}
 }
 
 func (s *Session) AcceptStream() (*Stream, error) {

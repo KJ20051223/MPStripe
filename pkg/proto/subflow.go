@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	MinCwnd      int32 = 4
-	InitCwnd     int32 = 12
-	MaxCwnd      int32 = 36
-	SendQDepth         = 128
+	MinCwnd      int32 = 10
+	InitCwnd     int32 = 18
+	MaxCwnd      int32 = 48
+	SendQDepth         = 192
 	HiCtrlQDepth       = 256
 	AckQDepth          = 768
 )
@@ -133,9 +133,9 @@ func (s *Subflow) UpdatePingRTT(rtt time.Duration) {
 		s.baseRTTUs.Store((base*15 + us) / 16)
 		base = s.baseRTTUs.Load()
 	}
-	// If queueing delay inflates RTT > 1.45x baseline (+ >18ms) while sending, pull cwnd back to drain bloat
-	if base > 0 && cur > base*145/100 && cur-base > 18_000 {
-		c := s.cwnd.Load() * 3 / 4
+	// If queueing delay inflates RTT > 1.8x baseline (+ >45ms), gently pull cwnd back without choking wireless links
+	if base > 0 && cur > base*180/100 && cur-base > 45_000 {
+		c := s.cwnd.Load() * 4 / 5
 		if c < MinCwnd {
 			c = MinCwnd
 		}
@@ -154,7 +154,7 @@ func (s *Subflow) OnAck() {
 	if time.Now().UnixMilli() >= s.penaltyTs.Load() {
 		base := s.baseRTTUs.Load()
 		cur := s.rttUs.Load()
-		bloated := base > 0 && cur > base*125/100 && cur-base > 12_000
+		bloated := base > 0 && cur > base*150/100 && cur-base > 30_000
 		if !bloated && s.ackCount.Add(1)%2 == 0 {
 			if c := s.cwnd.Load(); c < MaxCwnd {
 				s.cwnd.CompareAndSwap(c, c+1)
