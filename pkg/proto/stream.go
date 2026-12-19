@@ -124,10 +124,26 @@ func (st *Stream) Write(p []byte) (int, error) {
 		f := &Frame{Type: FrameData, StreamID: st.ID, Seq: seq, Payload: chunk}
 		st.txMu.Unlock()
 
-		sf := st.sess.pickSubflow(seq)
-		if sf == nil {
-			st.Close()
-			return written, ErrNoSubflow
+		var sf *Subflow
+		for {
+			if st.closed.Load() || st.txClosed {
+				return written, ErrStreamClosed
+			}
+			picked, anyAlive := st.sess.pickSubflowWithBudget(seq)
+			if picked != nil {
+				sf = picked
+				break
+			}
+			if !anyAlive {
+				st.Close()
+				return written, ErrNoSubflow
+			}
+			select {
+			case <-st.sess.slotCh:
+			case <-st.sess.closed:
+				return written, ErrStreamClosed
+			case <-time.After(15 * time.Millisecond):
+			}
 		}
 		sc := &sentChunk{seq: seq, subflow: sf, frame: f, sentAt: time.Now()}
 		st.txMu.Lock()
@@ -255,6 +271,7 @@ func (st *Stream) onAck(seq uint32) {
 	st.txMu.Unlock()
 	if ok && sc.subflow != nil {
 		sc.subflow.OnAck()
+		st.sess.notifySlot()
 	}
 }
 

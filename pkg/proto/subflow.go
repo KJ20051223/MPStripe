@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	MinCwnd      int32 = 2
-	InitCwnd     int32 = 24
-	MaxCwnd      int32 = 96
-	SendQDepth         = 256
+	MinCwnd      int32 = 4
+	InitCwnd     int32 = 12
+	MaxCwnd      int32 = 36
+	SendQDepth         = 128
 	HiCtrlQDepth       = 256
 	AckQDepth          = 768
 )
@@ -48,6 +48,8 @@ type Subflow struct {
 
 	alive       atomic.Bool
 	rttUs       atomic.Int64 // pure PING/PONG EWMA RTT in microseconds (0 = unmeasured)
+	baseRTTUs   atomic.Int64 // baseline minimum RTT for bufferbloat detection
+	ackCount    atomic.Uint32
 	inflight    atomic.Int32
 	cwnd        atomic.Int32
 	penaltyTs   atomic.Int64 // unix ms until which path is throttled/penalized
@@ -81,8 +83,6 @@ func NewSubflow(id uint32, name string, conn net.Conn, cc *CryptoConn) *Subflow 
 	sf.lastRxTs.Store(time.Now().UnixMilli())
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
-		_ = tc.SetReadBuffer(2 * 1024 * 1024)
-		_ = tc.SetWriteBuffer(2 * 1024 * 1024)
 	}
 	return sf
 }
@@ -105,7 +105,8 @@ func (s *Subflow) EffectiveRTTUs() int64 {
 	return 80_000
 }
 
-// UpdatePingRTT updates pure network RTT exclusively from PING/PONG probes.
+// UpdatePingRTT updates pure network RTT exclusively from PING/PONG probes
+// and gently shrinks cwnd if RTT inflates (Vegas/BBR-style anti-bufferbloat).
 func (s *Subflow) UpdatePingRTT(rtt time.Duration) {
 	if rtt <= 0 || rtt > 5*time.Second {
 		return
@@ -115,10 +116,30 @@ func (s *Subflow) UpdatePingRTT(rtt time.Duration) {
 		us = 500
 	}
 	old := s.rttUs.Load()
+	var cur int64
 	if old == 0 {
-		s.rttUs.Store(us)
+		cur = us
 	} else {
-		s.rttUs.Store((old*3 + us) / 4)
+		cur = (old*3 + us) / 4
+	}
+	s.rttUs.Store(cur)
+
+	base := s.baseRTTUs.Load()
+	if base == 0 || us < base {
+		s.baseRTTUs.Store(us)
+		base = us
+	} else if s.inflight.Load() == 0 && us > base {
+		// Slowly adapt baseline upward if real route RTT changed while idle
+		s.baseRTTUs.Store((base*15 + us) / 16)
+		base = s.baseRTTUs.Load()
+	}
+	// If queueing delay inflates RTT > 1.45x baseline (+ >18ms) while sending, pull cwnd back to drain bloat
+	if base > 0 && cur > base*145/100 && cur-base > 18_000 {
+		c := s.cwnd.Load() * 3 / 4
+		if c < MinCwnd {
+			c = MinCwnd
+		}
+		s.cwnd.Store(c)
 	}
 }
 
@@ -131,8 +152,13 @@ func (s *Subflow) OnAck() {
 		s.inflight.Store(0)
 	}
 	if time.Now().UnixMilli() >= s.penaltyTs.Load() {
-		if c := s.cwnd.Load(); c < MaxCwnd {
-			s.cwnd.CompareAndSwap(c, c+1)
+		base := s.baseRTTUs.Load()
+		cur := s.rttUs.Load()
+		bloated := base > 0 && cur > base*125/100 && cur-base > 12_000
+		if !bloated && s.ackCount.Add(1)%2 == 0 {
+			if c := s.cwnd.Load(); c < MaxCwnd {
+				s.cwnd.CompareAndSwap(c, c+1)
+			}
 		}
 	}
 }

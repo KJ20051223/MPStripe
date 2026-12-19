@@ -21,6 +21,7 @@ type Session struct {
 	streams  map[uint32]*Stream
 	nextSID  atomic.Uint32
 	acceptCh chan *Stream
+	slotCh   chan struct{}
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -33,6 +34,7 @@ func NewSession(id uint64, isServer bool) *Session {
 		isServer: isServer,
 		streams:  make(map[uint32]*Stream, 32),
 		acceptCh: make(chan *Stream, 64),
+		slotCh:   make(chan struct{}, 1),
 		closed:   make(chan struct{}),
 	}
 	if isServer {
@@ -86,6 +88,14 @@ func (s *Session) AddSubflow(sf *Subflow) {
 	go sf.WriteLoop()
 	go s.readLoop(sf)
 	sf.SendPing()
+	s.notifySlot()
+}
+
+func (s *Session) notifySlot() {
+	select {
+	case s.slotCh <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Session) dedupeSubflowID(cur *Subflow) {
@@ -126,6 +136,7 @@ func (s *Session) removeSubflow(sf *Subflow) {
 	}
 	s.subflows = kept
 	s.sfMu.Unlock()
+	s.notifySlot()
 }
 
 func (s *Session) readLoop(sf *Subflow) {
@@ -309,6 +320,51 @@ func (s *Session) pickSubflow(seq uint32) *Subflow {
 	return best
 }
 
+// pickSubflowWithBudget enforces inflight < cwnd per subflow to eliminate TCP-over-TCP bufferbloat.
+// Returns (sf, anyAlive): if sf == nil && anyAlive == true, all subflows are at cwnd budget -> wait on slotCh.
+func (s *Session) pickSubflowWithBudget(seq uint32) (*Subflow, bool) {
+	if seq < SmallFlowThreshold {
+		sf := s.pickSubflow(seq)
+		return sf, sf != nil
+	}
+	s.sfMu.RLock()
+	defer s.sfMu.RUnlock()
+	if len(s.subflows) == 0 {
+		return nil, false
+	}
+	nowMs := time.Now().UnixMilli()
+	start := int(s.rrCursor.Add(1)) % len(s.subflows)
+	var best *Subflow
+	bestScore := math.MaxFloat64
+	anyAlive := false
+	for i := 0; i < len(s.subflows); i++ {
+		sf := s.subflows[(start+i)%len(s.subflows)]
+		if !sf.IsAlive() {
+			continue
+		}
+		anyAlive = true
+		inf := sf.inflight.Load()
+		cwnd := max(int32(1), sf.cwnd.Load())
+		if inf >= cwnd {
+			continue // strictly respect subflow congestion window to prevent bufferbloat
+		}
+		penalized := nowMs < sf.penaltyTs.Load()
+		if !penalized && inf == 0 {
+			return sf, true
+		}
+		pen := 0.0
+		if penalized {
+			pen = 50.0
+		}
+		score := (float64(inf) / float64(cwnd)) + (float64(sf.EffectiveRTTUs()) / 10_000_000.0) + pen
+		if score < bestScore {
+			bestScore = score
+			best = sf
+		}
+	}
+	return best, anyAlive
+}
+
 func (s *Session) pickFallbackSubflow(excludeID uint32) *Subflow {
 	s.sfMu.RLock()
 	defer s.sfMu.RUnlock()
@@ -357,7 +413,7 @@ func (s *Session) sendCtrlAny(f *Frame) bool {
 func (s *Session) maintenanceLoop() {
 	rescueTk := time.NewTicker(200 * time.Millisecond)
 	rateTk := time.NewTicker(1 * time.Second)
-	pingTk := time.NewTicker(3 * time.Second)
+	pingTk := time.NewTicker(2 * time.Second)
 	defer rescueTk.Stop()
 	defer rateTk.Stop()
 	defer pingTk.Stop()
