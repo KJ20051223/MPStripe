@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"sync"
 
 	"mpstripe/pkg/client"
@@ -24,6 +25,8 @@ var (
 func StartDashboard(uiAddr string, cfgPath string) string {
 	var startErr error
 	dashOnce.Do(func() {
+		debug.SetGCPercent(50)
+		debug.SetMemoryLimit(24 << 20)
 		mgr := manager.New(cfgPath)
 		if st := mgr.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
 			_ = mgr.Start()

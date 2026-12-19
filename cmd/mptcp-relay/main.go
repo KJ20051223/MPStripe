@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -159,6 +160,8 @@ func runTCP(rule Rule, res *Resolver, mp *MPServer, muxThisPort bool) {
 }
 
 func main() {
+	debug.SetGCPercent(60)
+	debug.SetMemoryLimit(64 << 20)
 	cfgPath := flag.String("c", "/etc/mptcp-relay/config.json", "config path")
 	flag.Parse()
 	raw, err := os.ReadFile(*cfgPath)

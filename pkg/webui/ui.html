@@ -438,15 +438,27 @@ function renderStats(st){
 }
 
 let inited = false;
+let pollTimer = null;
 async function pollState(){
+  if(document.hidden) return;
   try{
     const st = await (await fetch('/api/state')).json();
     if(!inited){ cfg = st.config || cfg; renderForm(); inited = true; }
     renderStats(st);
   }catch{}
 }
-pollState();
-setInterval(pollState, 1500);
+function startPolling(){
+  if(pollTimer) return;
+  pollState();
+  pollTimer = setInterval(pollState, 1500);
+}
+function stopPolling(){
+  if(pollTimer){ clearInterval(pollTimer); pollTimer = null; }
+}
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden) stopPolling(); else startPolling();
+});
+startPolling();
 </script>
 </body>
 </html>

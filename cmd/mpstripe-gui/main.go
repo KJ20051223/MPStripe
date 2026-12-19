@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"mpstripe/pkg/manager"
@@ -33,6 +34,8 @@ func openBrowser(url string) {
 }
 
 func main() {
+	debug.SetGCPercent(60)
+	debug.SetMemoryLimit(48 << 20)
 	uiAddr := flag.String("ui", "127.0.0.1:28080", "local dashboard listen addr")
 	cfgFlag := flag.String("c", defaultConfigPath(), "config json path")
 	silent := flag.Bool("silent", false, "do not auto-open browser on startup")

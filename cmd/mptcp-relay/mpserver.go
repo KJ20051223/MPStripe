@@ -84,6 +84,10 @@ func (m *MPServer) serveSession(sess *proto.Session) {
 	}
 }
 
+var srvBufPool = sync.Pool{
+	New: func() any { b := make([]byte, 64*1024); return &b },
+}
+
 func (m *MPServer) handleStream(st *proto.Stream) {
 	defer st.Close()
 	var target string
@@ -112,16 +116,18 @@ func (m *MPServer) handleStream(st *proto.Stream) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 128*1024)
-		_, _ = io.CopyBuffer(dst, st, buf)
+		bp := srvBufPool.Get().(*[]byte)
+		defer srvBufPool.Put(bp)
+		_, _ = io.CopyBuffer(dst, st, *bp)
 		if tc, ok := dst.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 128*1024)
-		_, _ = io.CopyBuffer(st, dst, buf)
+		bp := srvBufPool.Get().(*[]byte)
+		defer srvBufPool.Put(bp)
+		_, _ = io.CopyBuffer(st, dst, *bp)
 		_ = st.CloseWrite()
 	}()
 	wg.Wait()

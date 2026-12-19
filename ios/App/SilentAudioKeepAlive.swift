@@ -96,17 +96,17 @@ final class SilentAudioKeepAlive: ObservableObject {
     }
 
     private static func makeSilentWAV() -> Data {
-        let sampleRate: UInt32 = 44100
-        let dataSize: UInt32 = sampleRate * 2 // 1s of 16-bit mono PCM silence (native CoreAudio rate)
+        let sampleRate: UInt32 = 8000
+        let dataSize: UInt32 = sampleRate * 10 // 10s of ultra-low-power 8-bit mono PCM silence (~80KB)
         var wav = Data(capacity: Int(44 + dataSize))
         func le32(_ v: UInt32) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 4)) }
         func le16(_ v: UInt16) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 2)) }
         wav.append(contentsOf: "RIFF".utf8); le32(36 + dataSize)
         wav.append(contentsOf: "WAVEfmt ".utf8); le32(16)
-        le16(1); le16(1); le32(sampleRate); le32(sampleRate * 2)
-        le16(2); le16(16)
+        le16(1); le16(1); le32(sampleRate); le32(sampleRate)
+        le16(1); le16(8)
         wav.append(contentsOf: "data".utf8); le32(dataSize)
-        wav.append(Data(count: Int(dataSize)))
+        wav.append(Data(repeating: 0x80, count: Int(dataSize)))
         return wav
     }
 }

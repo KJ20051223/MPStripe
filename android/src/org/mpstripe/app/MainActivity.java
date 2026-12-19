@@ -97,5 +97,18 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         ensureService();
+        if (webView != null) {
+            webView.onResume();
+            webView.resumeTimers();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+            webView.pauseTimers();
+        }
+        super.onPause();
     }
 }

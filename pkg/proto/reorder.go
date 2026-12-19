@@ -35,9 +35,8 @@ func (rb *ReorderBuffer) Push(seq uint32, data []byte) (bool, error) {
 	if len(rb.chunks) >= MaxReorderChunks && seq != rb.nextSeq {
 		return false, ErrReorderOverflow
 	}
-	cp := make([]byte, len(data))
-	copy(cp, data)
-	rb.chunks[seq] = cp
+	// Take ownership of data directly (already freshly allocated by ReadFrame) to avoid double-copy GC churn.
+	rb.chunks[seq] = data
 	return true, nil
 }
 

@@ -3,83 +3,66 @@ package org.mpstripe.app;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
-import android.os.Build;
 
 /**
- * Keeps an ultra-low-power 8kHz silent PCM AudioTrack active without requesting
- * AudioFocus, so music/video/calls are never interrupted while aggressive OEM
- * tombstones (e.g. OriginOS / HyperOS / ColorOS) exempt this process from
- * background freeze and background socket cutoff.
+ * Hardware-looped static silent AudioTrack (MODE_STATIC + setLoopPoints):
+ * zero background Java thread, zero CPU polling, zero AudioFocus interruption,
+ * while keeping AudioFlinger active so OEM tombstones do not freeze background sockets.
  */
 final class SilentKeepAliveTrack {
-    private volatile boolean running = false;
-    private Thread thread;
     private AudioTrack track;
 
     synchronized void start() {
-        if (running) return;
-        running = true;
-        thread = new Thread(this::loop, "mpstripe-keepalive-audio");
-        thread.setDaemon(true);
-        thread.start();
+        if (track != null) return;
+        if (!tryStart(8000)) {
+            tryStart(16000);
+        }
     }
 
-    private void loop() {
+    private boolean tryStart(int sr) {
+        AudioTrack t = null;
         try {
-            int sr = 8000;
-            int minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bufSize = Math.max(minBuf, sr * 2); // 1 second buffer
+            int frames = sr * 4; // 4-second static silent buffer
+            byte[] silence = new byte[frames];
+            for (int i = 0; i < silence.length; i++) silence[i] = (byte) 0x80; // 8-bit unsigned PCM zero
+
             AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build();
             AudioFormat fmt = new AudioFormat.Builder()
                     .setSampleRate(sr)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setEncoding(AudioFormat.ENCODING_PCM_8BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build();
-            AudioTrack.Builder b = new AudioTrack.Builder()
+            t = new AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(fmt)
-                    .setBufferSizeInBytes(bufSize)
-                    .setTransferMode(AudioTrack.MODE_STREAM);
-            if (Build.VERSION.SDK_INT >= 26) {
-                b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING);
+                    .setBufferSizeInBytes(silence.length)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build();
+            if (t.getState() != AudioTrack.STATE_INITIALIZED) {
+                t.release();
+                return false;
             }
-            AudioTrack t = b.build();
+            t.write(silence, 0, silence.length);
+            t.setLoopPoints(0, frames, -1);
             t.setVolume(0.0f);
             t.play();
-            synchronized (this) {
-                if (!running) {
-                    try { t.stop(); t.release(); } catch (Throwable ignored) {}
-                    return;
-                }
-                track = t;
-            }
-            byte[] zeros = new byte[sr * 2]; // 1s of digital silence
-            while (running) {
-                int w = t.write(zeros, 0, zeros.length);
-                if (w < 0) break;
-            }
+            track = t;
+            return true;
         } catch (Throwable ignored) {
-        } finally {
-            releaseTrack();
-        }
-    }
-
-    private synchronized void releaseTrack() {
-        if (track != null) {
-            try { track.pause(); track.flush(); track.stop(); track.release(); } catch (Throwable ignored) {}
-            track = null;
+            if (t != null) {
+                try { t.release(); } catch (Throwable ignored2) {}
+            }
+            return false;
         }
     }
 
     synchronized void stop() {
-        running = false;
-        releaseTrack();
-        if (thread != null) {
-            thread.interrupt();
-            thread = null;
+        if (track != null) {
+            try { track.pause(); track.stop(); track.release(); } catch (Throwable ignored) {}
+            track = null;
         }
     }
 }

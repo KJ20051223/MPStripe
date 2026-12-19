@@ -24,6 +24,7 @@ import "C"
 import (
 	"net"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"unsafe"
 
@@ -52,6 +53,8 @@ func Java_org_mpstripe_app_NativeCore_start(env *C.JNIEnv, cls C.jclass, jUI C.j
 	if srv != nil {
 		return C.cstr_to_jstr(env, nil)
 	}
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(24 << 20)
 	m := manager.New(cfgPath)
 	if st := m.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
 		_ = m.Start()

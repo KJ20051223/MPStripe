@@ -142,7 +142,7 @@ func (s *Session) removeSubflow(sf *Subflow) {
 func (s *Session) readLoop(sf *Subflow) {
 	defer s.removeSubflow(sf)
 	for {
-		_ = sf.conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+		_ = sf.conn.SetReadDeadline(time.Now().Add(55 * time.Second))
 		f, err := sf.cc.ReadFrame()
 		if err != nil {
 			return
@@ -450,53 +450,92 @@ func (s *Session) sendCtrlAny(f *Frame) bool {
 }
 
 func (s *Session) maintenanceLoop() {
-	rescueTk := time.NewTicker(200 * time.Millisecond)
-	rateTk := time.NewTicker(1 * time.Second)
-	pingTk := time.NewTicker(3 * time.Second)
-	defer rescueTk.Stop()
-	defer rateTk.Stop()
-	defer pingTk.Stop()
+	// Adaptive timer: 1s tick while idle (near-zero CPU wakeups), 250ms tick only while streams are active.
+	fastMode := false
+	tk := time.NewTicker(1 * time.Second)
+	defer tk.Stop()
+	var lastRateMs int64
+	var lastPingMs int64
 	for {
 		select {
 		case <-s.closed:
 			return
-		case now := <-rescueTk.C:
-			minRtt := int64(80_000)
-			s.sfMu.RLock()
-			for _, sf := range s.subflows {
-				if sf.IsAlive() && sf.EffectiveRTTUs() < minRtt {
-					minRtt = sf.EffectiveRTTUs()
+		case now := <-tk.C:
+			s.stMu.RLock()
+			streamCnt := len(s.streams)
+			var list []*Stream
+			if streamCnt > 0 {
+				list = make([]*Stream, 0, streamCnt)
+				for _, st := range s.streams {
+					list = append(list, st)
 				}
 			}
-			s.sfMu.RUnlock()
-			thresh := time.Duration(minRtt*5) * time.Microsecond
-			if thresh < 500*time.Millisecond {
-				thresh = 500 * time.Millisecond
-			}
-			s.stMu.RLock()
-			list := make([]*Stream, 0, len(s.streams))
-			for _, st := range s.streams {
-				list = append(list, st)
-			}
 			s.stMu.RUnlock()
-			for _, st := range list {
-				st.rescueStalled(now, thresh)
+
+			if streamCnt > 0 && !fastMode {
+				tk.Reset(250 * time.Millisecond)
+				fastMode = true
+			} else if streamCnt == 0 && fastMode {
+				tk.Reset(1 * time.Second)
+				fastMode = false
 			}
-		case <-rateTk.C:
-			s.evaluateThrottle()
-		case now := <-pingTk.C:
+
+			// 1. Tail-rescue stalled chunks ONLY when streams are actually active
+			if streamCnt > 0 {
+				minRtt := int64(80_000)
+				s.sfMu.RLock()
+				for _, sf := range s.subflows {
+					if sf.IsAlive() && sf.EffectiveRTTUs() < minRtt {
+						minRtt = sf.EffectiveRTTUs()
+					}
+				}
+				s.sfMu.RUnlock()
+				thresh := time.Duration(minRtt*5) * time.Microsecond
+				if thresh < 500*time.Millisecond {
+					thresh = 500 * time.Millisecond
+				}
+				for _, st := range list {
+					st.rescueStalled(now, thresh)
+				}
+			}
+
 			nowMs := now.UnixMilli()
+			if nowMs-lastRateMs < 950 {
+				continue
+			}
+			lastRateMs = nowMs
+			recentlyActive := streamCnt > 0 || (now.Unix()-s.lastActTs.Load() < 15)
+
+			// 2. Sample throughput & evaluate throttle when active (and once on entering idle to zero out displayed speed)
+			if recentlyActive || nowMs-lastPingMs >= 18_000 {
+				s.evaluateThrottle()
+			}
+
+			// 3. Adaptive heartbeat: 3s while active, 18s while idle (saves ~83% mobile 5G/Wi-Fi radio wakeups)
+			// Server only probes proactively when streams are active; idle server only replies PONG.
+			pingInterval := int64(18_000)
+			deadTimeout := int64(48_000)
+			if recentlyActive {
+				pingInterval = 3_000
+				deadTimeout = 25_000
+			}
+			if nowMs-lastPingMs < pingInterval {
+				continue
+			}
+			lastPingMs = nowMs
 			var stale []*Subflow
 			s.sfMu.RLock()
 			for _, sf := range s.subflows {
 				if !sf.IsAlive() {
 					continue
 				}
-				if nowMs-sf.lastRxTs.Load() > 25_000 {
+				if nowMs-sf.lastRxTs.Load() > deadTimeout {
 					stale = append(stale, sf)
 					continue
 				}
-				sf.SendPing()
+				if !s.isServer || streamCnt > 0 {
+					sf.SendPing()
+				}
 			}
 			s.sfMu.RUnlock()
 			for _, sf := range stale {
