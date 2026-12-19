@@ -94,6 +94,15 @@ func (m *Manager) Start() error {
 	return nil
 }
 
+func (m *Manager) Reconnect() {
+	m.mu.Lock()
+	cl := m.cl
+	m.mu.Unlock()
+	if cl != nil {
+		cl.Reconnect()
+	}
+}
+
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

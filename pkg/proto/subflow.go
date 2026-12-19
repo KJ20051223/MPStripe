@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"encoding/binary"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -8,24 +9,28 @@ import (
 )
 
 const (
-	MinCwnd     int32 = 1
-	InitCwnd    int32 = 12
-	MaxCwnd     int32 = 48
-	SendQDepth        = 128
+	MinCwnd      int32 = 2
+	InitCwnd     int32 = 16
+	MaxCwnd      int32 = 64
+	SendQDepth         = 192
+	HiCtrlQDepth       = 256
+	AckQDepth          = 512
 )
 
 type SubflowStats struct {
-	ID         uint32  `json:"id"`
-	Name       string  `json:"name"`
-	Alive      bool    `json:"alive"`
-	RTTMs      float64 `json:"rtt_ms"`
-	Inflight   int32   `json:"inflight"`
-	Cwnd       int32   `json:"cwnd"`
-	TxChunks   uint64  `json:"tx_chunks"`
-	RxChunks   uint64  `json:"rx_chunks"`
-	TxBytes    uint64  `json:"tx_bytes"`
-	RxBytes    uint64  `json:"rx_bytes"`
-	Penalized  bool    `json:"penalized"`
+	ID        uint32  `json:"id"`
+	Name      string  `json:"name"`
+	Alive     bool    `json:"alive"`
+	RTTMs     float64 `json:"rtt_ms"`
+	Inflight  int32   `json:"inflight"`
+	Cwnd      int32   `json:"cwnd"`
+	TxChunks  uint64  `json:"tx_chunks"`
+	RxChunks  uint64  `json:"rx_chunks"`
+	TxBytes   uint64  `json:"tx_bytes"`
+	RxBytes   uint64  `json:"rx_bytes"`
+	RxBps     uint64  `json:"rx_bps"`
+	TxBps     uint64  `json:"tx_bps"`
+	Penalized bool    `json:"penalized"`
 }
 
 // Subflow represents one encrypted TCP path between client and exit server.
@@ -35,36 +40,43 @@ type Subflow struct {
 	conn net.Conn
 	cc   *CryptoConn
 
-	sendCh    chan *Frame
-	ctrlCh    chan *Frame
+	hiCtrlCh  chan *Frame // OPEN / FIN / RST / WINDOW / PING / PONG / HELLO (never dropped)
+	ackCh     chan *Frame // ACK frames (large buffer)
+	sendCh    chan *Frame // DATA frames
 	closeOnce sync.Once
 	closed    chan struct{}
 
-	alive     atomic.Bool
-	rttUs     atomic.Int64 // EWMA RTT in microseconds
-	inflight  atomic.Int32
-	cwnd      atomic.Int32
-	penaltyTs atomic.Int64 // unix ms until which path is penalized
+	alive       atomic.Bool
+	rttUs       atomic.Int64 // pure PING/PONG EWMA RTT in microseconds (0 = unmeasured)
+	inflight    atomic.Int32
+	cwnd        atomic.Int32
+	penaltyTs   atomic.Int64 // unix ms until which path is throttled/penalized
+	slowStrikes atomic.Int32 // consecutive slow intervals under heavy load
+	rescueHits  atomic.Int32 // recent rescue count in current window
 
-	txChunks atomic.Uint64
-	rxChunks atomic.Uint64
-	txBytes  atomic.Uint64
-	rxBytes  atomic.Uint64
-	lastRxTs atomic.Int64
+	txChunks    atomic.Uint64
+	rxChunks    atomic.Uint64
+	txBytes     atomic.Uint64
+	rxBytes     atomic.Uint64
+	rxBps       atomic.Uint64
+	txBps       atomic.Uint64
+	prevRxBytes uint64
+	prevTxBytes uint64
+	lastRxTs    atomic.Int64
 }
 
 func NewSubflow(id uint32, name string, conn net.Conn, cc *CryptoConn) *Subflow {
 	sf := &Subflow{
-		ID:     id,
-		Name:   name,
-		conn:   conn,
-		cc:     cc,
-		sendCh: make(chan *Frame, SendQDepth),
-		ctrlCh: make(chan *Frame, 64),
-		closed: make(chan struct{}),
+		ID:       id,
+		Name:     name,
+		conn:     conn,
+		cc:       cc,
+		hiCtrlCh: make(chan *Frame, HiCtrlQDepth),
+		ackCh:    make(chan *Frame, AckQDepth),
+		sendCh:   make(chan *Frame, SendQDepth),
+		closed:   make(chan struct{}),
 	}
 	sf.alive.Store(true)
-	sf.rttUs.Store(60_000) // default 60ms until first ping
 	sf.cwnd.Store(InitCwnd)
 	sf.lastRxTs.Store(time.Now().UnixMilli())
 	return sf
@@ -80,23 +92,39 @@ func (s *Subflow) Close() {
 
 func (s *Subflow) IsAlive() bool { return s.alive.Load() }
 
-func (s *Subflow) UpdateRTT(rtt time.Duration) {
-	us := rtt.Microseconds()
-	if us < 1000 {
-		us = 1000
+// EffectiveRTTUs returns measured RTT or a neutral 80ms fallback before first PONG.
+func (s *Subflow) EffectiveRTTUs() int64 {
+	if v := s.rttUs.Load(); v > 0 {
+		return v
 	}
-	old := s.rttUs.Load()
-	s.rttUs.Store((old*3 + us) / 4)
+	return 80_000
 }
 
-func (s *Subflow) OnAck(rtt time.Duration) {
-	if rtt > 0 && rtt < 5*time.Second {
-		s.UpdateRTT(rtt)
+// UpdatePingRTT updates pure network RTT exclusively from PING/PONG probes.
+func (s *Subflow) UpdatePingRTT(rtt time.Duration) {
+	if rtt <= 0 || rtt > 5*time.Second {
+		return
 	}
+	us := rtt.Microseconds()
+	if us < 500 {
+		us = 500
+	}
+	old := s.rttUs.Load()
+	if old == 0 {
+		s.rttUs.Store(us)
+	} else {
+		s.rttUs.Store((old*3 + us) / 4)
+	}
+}
+
+func (s *Subflow) SendPing() bool {
+	return s.EnqueueCtrl(&Frame{Type: FramePing})
+}
+
+func (s *Subflow) OnAck() {
 	if cur := s.inflight.Add(-1); cur < 0 {
 		s.inflight.Store(0)
 	}
-	// AIMD growth when unpenalized
 	if time.Now().UnixMilli() >= s.penaltyTs.Load() {
 		if c := s.cwnd.Load(); c < MaxCwnd {
 			s.cwnd.CompareAndSwap(c, c+1)
@@ -104,26 +132,40 @@ func (s *Subflow) OnAck(rtt time.Duration) {
 	}
 }
 
-func (s *Subflow) OnStall() {
+// MarkThrottled penalizes a path confirmed to be throttled under real heavy traffic.
+func (s *Subflow) MarkThrottled(duration time.Duration) {
 	c := s.cwnd.Load() / 2
 	if c < MinCwnd {
 		c = MinCwnd
 	}
 	s.cwnd.Store(c)
-	// Penalize throttled/stalled path for 8s so other 4 paths take over immediately
-	s.penaltyTs.Store(time.Now().UnixMilli() + 8000)
+	s.penaltyTs.Store(time.Now().UnixMilli() + duration.Milliseconds())
+	s.slowStrikes.Store(0)
+	s.rescueHits.Store(0)
 }
 
 func (s *Subflow) EnqueueCtrl(f *Frame) bool {
 	if !s.alive.Load() {
 		return false
 	}
+	if f.Type == FrameAck {
+		select {
+		case s.ackCh <- f:
+			return true
+		case <-s.closed:
+			return false
+		default:
+			return false
+		}
+	}
+	// Critical control frames (OPEN / FIN / RST / WINDOW / PING / PONG / HELLO):
+	// wait briefly instead of silently dropping so flow-control never deadlocks.
 	select {
-	case s.ctrlCh <- f:
+	case s.hiCtrlCh <- f:
 		return true
 	case <-s.closed:
 		return false
-	default:
+	case <-time.After(150 * time.Millisecond):
 		return false
 	}
 }
@@ -145,16 +187,25 @@ func (s *Subflow) EnqueueData(f *Frame) bool {
 	}
 }
 
+func (s *Subflow) writeOne(f *Frame) error {
+	if f.Type == FramePing && len(f.Payload) == 0 {
+		var ts [8]byte
+		binary.BigEndian.PutUint64(ts[:], uint64(time.Now().UnixNano()))
+		f = &Frame{Type: FramePing, Payload: ts[:]}
+	}
+	_ = s.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return s.cc.WriteFrame(f)
+}
+
 func (s *Subflow) WriteLoop() {
 	defer s.Close()
 	for {
-		// Prioritize control frames (ACK / PING / PONG / OPEN / FIN) ahead of data
+		// Strict priority: critical ctrl > ACK > data
 		select {
 		case <-s.closed:
 			return
-		case f := <-s.ctrlCh:
-			_ = s.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if err := s.cc.WriteFrame(f); err != nil {
+		case f := <-s.hiCtrlCh:
+			if err := s.writeOne(f); err != nil {
 				return
 			}
 			continue
@@ -163,18 +214,45 @@ func (s *Subflow) WriteLoop() {
 		select {
 		case <-s.closed:
 			return
-		case f := <-s.ctrlCh:
-			_ = s.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if err := s.cc.WriteFrame(f); err != nil {
+		case f := <-s.hiCtrlCh:
+			if err := s.writeOne(f); err != nil {
+				return
+			}
+		case f := <-s.ackCh:
+			if err := s.writeOne(f); err != nil {
 				return
 			}
 		case f := <-s.sendCh:
-			_ = s.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if err := s.cc.WriteFrame(f); err != nil {
+			if err := s.writeOne(f); err != nil {
 				return
 			}
 		}
 	}
+}
+
+// SampleRates updates smoothed 1-second RX/TX bytes-per-second rates.
+func (s *Subflow) SampleRates() (rxBps, txBps uint64) {
+	rxNow := s.rxBytes.Load()
+	txNow := s.txBytes.Load()
+	dRx := rxNow - s.prevRxBytes
+	dTx := txNow - s.prevTxBytes
+	s.prevRxBytes = rxNow
+	s.prevTxBytes = txNow
+	prevRx := s.rxBps.Load()
+	prevTx := s.txBps.Load()
+	if prevRx == 0 {
+		rxBps = dRx
+	} else {
+		rxBps = (prevRx + dRx) / 2
+	}
+	if prevTx == 0 {
+		txBps = dTx
+	} else {
+		txBps = (prevTx + dTx) / 2
+	}
+	s.rxBps.Store(rxBps)
+	s.txBps.Store(txBps)
+	return rxBps, txBps
 }
 
 func (s *Subflow) Stats() SubflowStats {
@@ -189,6 +267,8 @@ func (s *Subflow) Stats() SubflowStats {
 		RxChunks:  s.rxChunks.Load(),
 		TxBytes:   s.txBytes.Load(),
 		RxBytes:   s.rxBytes.Load(),
+		RxBps:     s.rxBps.Load(),
+		TxBps:     s.txBps.Load(),
 		Penalized: time.Now().UnixMilli() < s.penaltyTs.Load(),
 	}
 }

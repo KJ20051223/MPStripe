@@ -103,6 +103,12 @@ func (c *Client) Start() error {
 	return nil
 }
 
+func (c *Client) Reconnect() {
+	if c.sess != nil {
+		c.sess.DropAllSubflows()
+	}
+}
+
 func (c *Client) Stop() {
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
@@ -182,12 +188,12 @@ func (c *Client) maintainSubflow(id uint32, r RelayEndpoint) {
 			case <-c.stopCh:
 				sf.Close()
 				return
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(250 * time.Millisecond):
 			}
 		}
 		log.Printf("[mpstripe] subflow #%d (%s) disconnected, reconnecting...", id, r.Name)
 		select {
-		case <-time.After(2 * time.Second):
+		case <-time.After(1 * time.Second):
 		case <-c.stopCh:
 			return
 		}

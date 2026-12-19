@@ -159,12 +159,13 @@
 
     <div class="kpis">
       <div class="kpi"><div class="kpi-label">在线路径</div><div id="kpiOnline" class="kpi-val">0 / 0</div></div>
-      <div class="kpi"><div class="kpi-label">累计下行</div><div id="kpiRx" class="kpi-val">0.0 MB</div></div>
+      <div class="kpi"><div class="kpi-label">实时速率</div><div id="kpiSpeed" class="kpi-val">0 KB/s</div></div>
       <div class="kpi"><div class="kpi-label">最低延迟</div><div id="kpiRtt" class="kpi-val">-- ms</div></div>
     </div>
 
     <div class="actions">
       <button class="btn primary" onclick="saveConfig()">保存并应用</button>
+      <button class="btn" onclick="reconnectNow()">重连路径</button>
       <button class="btn" onclick="openImportModal()">导入分享码</button>
       <button class="btn" onclick="openExportModal()">导出分享码</button>
       <label id="autostartWrap" class="btn" style="display:none;gap:8px;user-select:none">
@@ -297,6 +298,17 @@ async function toggleRun(){
   toast(running ? '已停止聚合服务' : '已启动多路径聚合');
   pollState();
 }
+async function reconnectNow(){
+  if(!running) return toast('请先启动聚合服务');
+  await fetch('/api/reconnect', {method:'POST'});
+  toast('已触发全路径重连');
+  setTimeout(pollState, 600);
+}
+function fmtRate(bps){
+  if(bps >= 1048576) return (bps/1048576).toFixed(2) + ' MB/s';
+  if(bps >= 1024) return (bps/1024).toFixed(0) + ' KB/s';
+  return bps + ' B/s';
+}
 async function toggleAutostart(enabled){
   const r = await fetch('/api/autostart', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled})});
   const d = await r.json();
@@ -396,11 +408,13 @@ function renderStats(st){
   const sfs = st.subflows || [];
   const alive = sfs.filter(x=>x.alive);
   const totRxBytes = sfs.reduce((a,b)=>a+(b.rx_bytes||0), 0);
-  const minRtt = alive.length ? Math.min(...alive.map(x=>x.rtt_ms||0).filter(x=>x>0)) : 0;
+  const totRate = sfs.reduce((a,b)=>a+(b.rx_bps||0)+(b.tx_bps||0), 0);
+  const rtts = alive.map(x=>x.rtt_ms||0).filter(x=>x>0);
+  const minRtt = rtts.length ? Math.min(...rtts) : 0;
   $('activeCount').textContent = alive.length + ' / ' + sfs.length + ' 路在线';
   $('kpiOnline').textContent = alive.length + ' / ' + sfs.length;
-  $('kpiRx').textContent = (totRxBytes/1048576).toFixed(1) + ' MB';
-  $('kpiRtt').textContent = (minRtt && isFinite(minRtt)) ? minRtt.toFixed(0) + ' ms' : '-- ms';
+  $('kpiSpeed').textContent = fmtRate(totRate);
+  $('kpiRtt').textContent = minRtt > 0 ? minRtt.toFixed(0) + ' ms' : '-- ms';
 
   if(!running || !sfs.length){
     $('sfList').innerHTML = `<div class="empty">${running ? '正在建立多路加密隧道...' : '服务未启动，配置完成后点击上方「启动聚合」。'}</div>`;
@@ -412,10 +426,12 @@ function renderStats(st){
     const pct = ((s.rx_bytes||0)*100/denom).toFixed(1);
     const pill = !s.alive ? '<span class="pill" style="color:#fda4af">重连中</span>'
       : (s.penalized ? '<span class="pill" style="color:#fcd34d">限速避让</span>' : '<span class="pill on"><span class="dot"></span>在线</span>');
+    const rttTxt = (s.rtt_ms && s.rtt_ms > 0) ? s.rtt_ms.toFixed(1) + ' ms' : '-- ms';
+    const spdTxt = fmtRate((s.rx_bps||0) + (s.tx_bps||0));
     const rxMB = ((s.rx_bytes||0)/1048576).toFixed(2), txMB = ((s.tx_bytes||0)/1048576).toFixed(2);
     return `<div class="sf-item">
       <div class="sf-top"><span class="sf-name">#${s.id} ${esc(s.name)}</span>${pill}</div>
-      <div class="sf-meta"><span>RTT <b>${(s.rtt_ms||0).toFixed(1)} ms</b></span><span>cwnd ${s.cwnd}</span><span>↓ ${rxMB} MB (${pct}%)</span><span>↑ ${txMB} MB</span></div>
+      <div class="sf-meta"><span>RTT <b>${rttTxt}</b></span><span>速率 <b>${spdTxt}</b></span><span>cwnd ${s.cwnd}</span><span>↓ ${rxMB} MB (${pct}%)</span><span>↑ ${txMB} MB</span></div>
       <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
     </div>`;
   }).join('');

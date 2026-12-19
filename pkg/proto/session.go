@@ -85,6 +85,34 @@ func (s *Session) AddSubflow(sf *Subflow) {
 
 	go sf.WriteLoop()
 	go s.readLoop(sf)
+	sf.SendPing()
+}
+
+func (s *Session) dedupeSubflowID(cur *Subflow) {
+	s.sfMu.Lock()
+	kept := s.subflows[:0]
+	for _, sf := range s.subflows {
+		if sf == cur {
+			kept = append(kept, sf)
+		} else if sf.ID == cur.ID {
+			sf.Close()
+		} else if sf.IsAlive() {
+			kept = append(kept, sf)
+		}
+	}
+	s.subflows = kept
+	s.sfMu.Unlock()
+}
+
+// DropAllSubflows closes all current TCP subflows so maintainSubflow redials immediately (e.g. on Wi-Fi/5G switch).
+func (s *Session) DropAllSubflows() {
+	s.sfMu.Lock()
+	list := make([]*Subflow, len(s.subflows))
+	copy(list, s.subflows)
+	s.sfMu.Unlock()
+	for _, sf := range list {
+		sf.Close()
+	}
 }
 
 func (s *Session) removeSubflow(sf *Subflow) {
@@ -103,7 +131,7 @@ func (s *Session) removeSubflow(sf *Subflow) {
 func (s *Session) readLoop(sf *Subflow) {
 	defer s.removeSubflow(sf)
 	for {
-		_ = sf.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+		_ = sf.conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 		f, err := sf.cc.ReadFrame()
 		if err != nil {
 			return
@@ -158,9 +186,7 @@ func (s *Session) readLoop(sf *Subflow) {
 			if len(f.Payload) == 8 {
 				sentNs := int64(binary.BigEndian.Uint64(f.Payload))
 				rtt := time.Duration(now.UnixNano() - sentNs)
-				if rtt > 0 && rtt < 5*time.Second {
-					sf.UpdateRTT(rtt)
-				}
+				sf.UpdatePingRTT(rtt)
 			}
 		case FrameHello:
 			if len(f.Payload) > 0 {
@@ -168,6 +194,7 @@ func (s *Session) readLoop(sf *Subflow) {
 			}
 			if f.Extra > 0 {
 				sf.ID = f.Extra
+				s.dedupeSubflowID(sf)
 			}
 		}
 	}
@@ -242,7 +269,7 @@ func (s *Session) pickSubflow(seq uint32) *Subflow {
 			if !sf.IsAlive() {
 				continue
 			}
-			sc := float64(sf.rttUs.Load())
+			sc := float64(sf.EffectiveRTTUs())
 			if nowMs < sf.penaltyTs.Load() {
 				sc += 1_000_000
 			}
@@ -254,7 +281,7 @@ func (s *Session) pickSubflow(seq uint32) *Subflow {
 		return best
 	}
 
-	// Striped path: balance by utilization ratio (inflight / cwnd) + mild RTT bias + round-robin tie-break
+	// Striped path: round-robin across idle healthy paths, then balance by inflight/cwnd
 	start := int(s.rrCursor.Add(1)) % len(s.subflows)
 	var best *Subflow
 	bestScore := math.MaxFloat64
@@ -263,17 +290,17 @@ func (s *Session) pickSubflow(seq uint32) *Subflow {
 		if !sf.IsAlive() {
 			continue
 		}
-		cwnd := float64(sf.cwnd.Load())
-		if cwnd < 1 {
-			cwnd = 1
+		inf := sf.inflight.Load()
+		penalized := nowMs < sf.penaltyTs.Load()
+		if !penalized && inf == 0 {
+			return sf
 		}
-		inf := float64(sf.inflight.Load())
+		cwnd := float64(max(1, sf.cwnd.Load()))
 		pen := 0.0
-		if nowMs < sf.penaltyTs.Load() {
-			pen = 50.0 // strongly avoid throttled or stalled path
+		if penalized {
+			pen = 50.0
 		}
-		// Load ratio + gentle RTT tie-breaker so all 5 healthy paths get striped evenly
-		score := (inf / cwnd) + (float64(sf.rttUs.Load()) / 2_000_000.0) + pen
+		score := (float64(inf) / cwnd) + (float64(sf.EffectiveRTTUs()) / 10_000_000.0) + pen
 		if score < bestScore {
 			bestScore = score
 			best = sf
@@ -298,7 +325,7 @@ func (s *Session) pickFallbackSubflow(excludeID uint32) *Subflow {
 		if sf.ID == excludeID {
 			continue
 		}
-		sc := float64(sf.inflight.Load())/float64(max(1, sf.cwnd.Load())) + float64(sf.rttUs.Load())/500_000.0
+		sc := float64(sf.inflight.Load())/float64(max(1, sf.cwnd.Load())) + float64(sf.EffectiveRTTUs())/1_000_000.0
 		if nowMs < sf.penaltyTs.Load() {
 			sc += 50.0
 		}
@@ -328,26 +355,28 @@ func (s *Session) sendCtrlAny(f *Frame) bool {
 }
 
 func (s *Session) maintenanceLoop() {
-	rescueTk := time.NewTicker(150 * time.Millisecond)
+	rescueTk := time.NewTicker(200 * time.Millisecond)
+	rateTk := time.NewTicker(1 * time.Second)
 	pingTk := time.NewTicker(3 * time.Second)
 	defer rescueTk.Stop()
+	defer rateTk.Stop()
 	defer pingTk.Stop()
 	for {
 		select {
 		case <-s.closed:
 			return
 		case now := <-rescueTk.C:
-			minRtt := int64(60_000)
+			minRtt := int64(80_000)
 			s.sfMu.RLock()
 			for _, sf := range s.subflows {
-				if sf.IsAlive() && sf.rttUs.Load() < minRtt {
-					minRtt = sf.rttUs.Load()
+				if sf.IsAlive() && sf.EffectiveRTTUs() < minRtt {
+					minRtt = sf.EffectiveRTTUs()
 				}
 			}
 			s.sfMu.RUnlock()
-			thresh := time.Duration(minRtt*4) * time.Microsecond
-			if thresh < 350*time.Millisecond {
-				thresh = 350 * time.Millisecond
+			thresh := time.Duration(minRtt*5) * time.Microsecond
+			if thresh < 500*time.Millisecond {
+				thresh = 500 * time.Millisecond
 			}
 			s.stMu.RLock()
 			list := make([]*Stream, 0, len(s.streams))
@@ -358,18 +387,95 @@ func (s *Session) maintenanceLoop() {
 			for _, st := range list {
 				st.rescueStalled(now, thresh)
 			}
+		case <-rateTk.C:
+			s.evaluateThrottle()
 		case now := <-pingTk.C:
-			if !s.isServer {
-				var tsBuf [8]byte
-				binary.BigEndian.PutUint64(tsBuf[:], uint64(now.UnixNano()))
-				s.sfMu.RLock()
-				for _, sf := range s.subflows {
-					if sf.IsAlive() {
-						sf.EnqueueCtrl(&Frame{Type: FramePing, Payload: tsBuf[:]})
-					}
+			nowMs := now.UnixMilli()
+			var stale []*Subflow
+			s.sfMu.RLock()
+			for _, sf := range s.subflows {
+				if !sf.IsAlive() {
+					continue
 				}
-				s.sfMu.RUnlock()
+				if nowMs-sf.lastRxTs.Load() > 12_000 {
+					stale = append(stale, sf)
+					continue
+				}
+				sf.SendPing()
 			}
+			s.sfMu.RUnlock()
+			for _, sf := range stale {
+				sf.Close()
+			}
+		}
+	}
+}
+
+// evaluateThrottle only marks a subflow penalized when real heavy traffic is flowing
+// and that path persistently fails to ramp up compared to healthy peer paths.
+func (s *Session) evaluateThrottle() {
+	const heavyTotalBps = uint64(1_200_000) // >= 1.2 MB/s aggregate traffic
+	const slowCapBps = uint64(500_000)      // < 500 KB/s (~4 Mbps)
+
+	s.sfMu.RLock()
+	alive := make([]*Subflow, 0, len(s.subflows))
+	for _, sf := range s.subflows {
+		if sf.IsAlive() {
+			alive = append(alive, sf)
+		}
+	}
+	s.sfMu.RUnlock()
+
+	if len(alive) == 0 {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	rates := make([]uint64, len(alive))
+	var totalRate uint64
+	minRtt := int64(math.MaxInt64)
+	for i, sf := range alive {
+		rx, tx := sf.SampleRates()
+		r := rx + tx
+		rates[i] = r
+		totalRate += r
+		if nowMs >= sf.penaltyTs.Load() {
+			if u := sf.EffectiveRTTUs(); u < minRtt {
+				minRtt = u
+			}
+		}
+	}
+	if len(alive) < 2 || totalRate < heavyTotalBps {
+		for _, sf := range alive {
+			sf.slowStrikes.Store(0)
+			sf.rescueHits.Store(0)
+		}
+		return
+	}
+	for i, sf := range alive {
+		if nowMs < sf.penaltyTs.Load() {
+			continue
+		}
+		var peerSum uint64
+		var peerCnt uint64
+		for j, other := range alive {
+			if i != j && nowMs >= other.penaltyTs.Load() {
+				peerSum += rates[j]
+				peerCnt++
+			}
+		}
+		if peerCnt == 0 {
+			continue
+		}
+		peerAvg := peerSum / peerCnt
+		rescues := sf.rescueHits.Swap(0)
+		rttHigh := minRtt < math.MaxInt64 && sf.EffectiveRTTUs() > minRtt*25/10
+		stalled := sf.inflight.Load() >= 3 || rescues >= 2 || rttHigh
+		if rates[i] < slowCapBps && rates[i]*4 < peerAvg && stalled {
+			if sf.slowStrikes.Add(1) >= 2 {
+				sf.MarkThrottled(15 * time.Second)
+			}
+		} else {
+			sf.slowStrikes.Store(0)
 		}
 	}
 }

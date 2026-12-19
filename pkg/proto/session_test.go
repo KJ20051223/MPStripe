@@ -92,11 +92,18 @@ func TestSingleConnection5PathStriping(t *testing.T) {
 		t.Fatal("timeout waiting for 2MiB striped stream")
 	}
 
-	// Verify ALL 5 subflows carried chunks of this SINGLE connection!
+	// Verify ALL 5 subflows carried chunks of this SINGLE connection, measured pure PING RTT, and zero false throttle penalty!
+	time.Sleep(150 * time.Millisecond)
 	activePaths := 0
 	for _, st := range clientSess.Stats() {
 		if st.TxChunks > 0 {
 			activePaths++
+		}
+		if st.Penalized {
+			t.Fatalf("unexpected false throttle penalty on healthy subflow #%d", st.ID)
+		}
+		if st.RTTMs <= 0 || st.RTTMs > 500 {
+			t.Fatalf("unexpected pure PING RTT on subflow #%d: %.2f ms", st.ID, st.RTTMs)
 		}
 	}
 	if activePaths < 5 {

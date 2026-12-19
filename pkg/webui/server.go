@@ -72,6 +72,10 @@ func NewHandler(mgr *manager.Manager, opts Options) http.Handler {
 		mgr.Stop()
 		writeJSON(w, 200, map[string]any{"ok": true, "state": buildState()})
 	})
+	mux.HandleFunc("/api/reconnect", func(w http.ResponseWriter, r *http.Request) {
+		mgr.Reconnect()
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
 	mux.HandleFunc("/api/autostart", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || opts.SetAutostart == nil {
 			writeJSON(w, 400, map[string]string{"error": "not supported"})

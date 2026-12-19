@@ -3,16 +3,24 @@ package org.mpstripe.app;
 import android.app.*;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.*;
 import android.os.*;
 import java.io.File;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MPStripeService extends Service {
     public static final String ACTION_START = "org.mpstripe.app.START";
     public static final String ACTION_STOP  = "org.mpstripe.app.STOP";
     private static final String CH_ID = "mpstripe_fg";
     public static volatile boolean isRunning = false;
+
+    private volatile boolean keepAlive = false;
     private java.lang.Process proc;
+    private Thread watchdog;
     private PowerManager.WakeLock wakeLock;
+    private ConnectivityManager.NetworkCallback netCb;
+    private volatile long lastNetSwitchMs = 0;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -22,7 +30,7 @@ public class MPStripeService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startFgNotification("MPStripe 多路径控制台与保活服务运行中");
+        startFgNotification("MPStripe 多路径聚合运行中");
         startCore();
         return START_STICKY;
     }
@@ -45,24 +53,83 @@ public class MPStripeService extends Service {
     }
 
     private synchronized void startCore() {
-        if (proc != null && proc.isAlive()) return;
-        try {
-            File cfg = new File(getFilesDir(), "config.json");
-            String bin = getApplicationInfo().nativeLibraryDir + "/libmpstripe.so";
-            ProcessBuilder pb = new ProcessBuilder(bin, "-silent", "-ui", "127.0.0.1:28080", "-c", cfg.getAbsolutePath());
-            pb.redirectErrorStream(true);
-            proc = pb.start();
-            isRunning = true;
+        keepAlive = true;
+        if (wakeLock == null) {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MPStripe::CoreLock");
             wakeLock.acquire();
-        } catch (Exception e) {
-            isRunning = false;
+        }
+        registerNetworkWatch();
+        if (watchdog == null || !watchdog.isAlive()) {
+            watchdog = new Thread(this::watchdogLoop, "mpstripe-watchdog");
+            watchdog.start();
         }
     }
 
+    private void watchdogLoop() {
+        File devNull = new File("/dev/null");
+        File cfg = new File(getFilesDir(), "config.json");
+        String bin = getApplicationInfo().nativeLibraryDir + "/libmpstripe.so";
+        while (keepAlive) {
+            try {
+                java.lang.Process p;
+                synchronized (this) {
+                    if (!keepAlive) break;
+                    ProcessBuilder pb = new ProcessBuilder(bin, "-silent", "-ui", "127.0.0.1:28080", "-c", cfg.getAbsolutePath());
+                    pb.redirectOutput(devNull);
+                    pb.redirectError(devNull);
+                    p = pb.start();
+                    proc = p;
+                    isRunning = true;
+                }
+                p.waitFor();
+            } catch (Exception ignored) {
+            }
+            isRunning = false;
+            if (!keepAlive) break;
+            try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+        }
+    }
+
+    private void registerNetworkWatch() {
+        if (netCb != null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            netCb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { triggerReconnect(); }
+                @Override public void onLost(Network network) { triggerReconnect(); }
+            };
+            cm.registerDefaultNetworkCallback(netCb);
+        } catch (Exception ignored) {}
+    }
+
+    private void triggerReconnect() {
+        long now = System.currentTimeMillis();
+        if (now - lastNetSwitchMs < 2000) return;
+        lastNetSwitchMs = now;
+        new Thread(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:28080/api/reconnect").openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(1500);
+                conn.setReadTimeout(1500);
+                conn.getResponseCode();
+                conn.disconnect();
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
     private synchronized void stopCore() {
+        keepAlive = false;
         isRunning = false;
+        if (netCb != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(netCb);
+            } catch (Exception ignored) {}
+            netCb = null;
+        }
         if (proc != null) { proc.destroy(); proc = null; }
         if (wakeLock != null && wakeLock.isHeld()) { wakeLock.release(); wakeLock = null; }
     }

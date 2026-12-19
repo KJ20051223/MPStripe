@@ -4,12 +4,15 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.*;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.*;
+import android.provider.Settings;
 import android.webkit.*;
 
 public class MainActivity extends Activity {
     private WebView webView;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean askedBattery = false;
 
     private class AndroidBridge {
         @JavascriptInterface
@@ -37,6 +40,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void ensureService() {
+        Intent it = new Intent(this, MPStripeService.class);
+        it.setAction(MPStripeService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(it);
+        else startService(it);
+    }
+
+    private void requestIgnoreBatteryIfNeeded() {
+        if (askedBattery || Build.VERSION.SDK_INT < 23) return;
+        askedBattery = true;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            }
+        } catch (Exception ignored) {}
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -48,21 +71,31 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 100);
         }
-        Intent it = new Intent(this, MPStripeService.class);
-        it.setAction(MPStripeService.ACTION_START);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(it);
-        else startService(it);
+        ensureService();
+        requestIgnoreBatteryIfNeeded();
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#0B1120"));
+        webView.setBackgroundColor(Color.parseColor("#060A14"));
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
         webView.setWebChromeClient(new WebChromeClient());
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (req != null && req.isForMainFrame()) {
+                    handler.postDelayed(() -> view.loadUrl("http://127.0.0.1:28080/"), 800);
+                }
+            }
+        });
         setContentView(webView);
+        handler.postDelayed(() -> webView.loadUrl("http://127.0.0.1:28080/"), 500);
+    }
 
-        handler.postDelayed(() -> webView.loadUrl("http://127.0.0.1:28080/"), 600);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ensureService();
     }
 }

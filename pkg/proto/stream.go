@@ -254,7 +254,7 @@ func (st *Stream) onAck(seq uint32) {
 	}
 	st.txMu.Unlock()
 	if ok && sc.subflow != nil {
-		sc.subflow.OnAck(time.Since(sc.sentAt))
+		sc.subflow.OnAck()
 	}
 }
 
@@ -308,7 +308,7 @@ func (st *Stream) rescueStalled(now time.Time, threshold time.Duration) {
 		badID := uint32(0)
 		if sc.subflow != nil {
 			badID = sc.subflow.ID
-			sc.subflow.OnStall()
+			sc.subflow.rescueHits.Add(1)
 			if cur := sc.subflow.inflight.Add(-1); cur < 0 {
 				sc.subflow.inflight.Store(0)
 			}
