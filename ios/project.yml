@@ -15,6 +15,7 @@ targets:
       - framework: MPStripeCore.xcframework
         embed: false
       - sdk: AVFoundation.framework
+      - sdk: Network.framework
       - sdk: WebKit.framework
     settings:
       base:

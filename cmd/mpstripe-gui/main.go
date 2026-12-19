@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -37,6 +38,15 @@ func main() {
 	silent := flag.Bool("silent", false, "do not auto-open browser on startup")
 	flag.Parse()
 
+	// Single-instance check: if already running in background, just open its dashboard.
+	ln, err := net.Listen("tcp", *uiAddr)
+	if err != nil {
+		if !*silent {
+			openBrowser("http://" + *uiAddr + "/")
+		}
+		return
+	}
+
 	mgr := manager.New(*cfgFlag)
 	if st := mgr.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
 		_ = mgr.Start()
@@ -49,15 +59,16 @@ func main() {
 		OnQuit: func() {
 			time.Sleep(150 * time.Millisecond)
 			mgr.Stop()
+			_ = ln.Close()
 			os.Exit(0)
 		},
 	})
 
 	if !*silent {
 		go func() {
-			time.Sleep(350 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 			openBrowser("http://" + *uiAddr + "/")
 		}()
 	}
-	_ = http.ListenAndServe(*uiAddr, handler)
+	_ = http.Serve(ln, handler)
 }

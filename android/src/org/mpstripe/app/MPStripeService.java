@@ -4,10 +4,9 @@ import android.app.*;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import java.io.File;
-import java.net.HttpURLConnection;
-import java.net.URL;
 
 public class MPStripeService extends Service {
     public static final String ACTION_START = "org.mpstripe.app.START";
@@ -15,10 +14,8 @@ public class MPStripeService extends Service {
     private static final String CH_ID = "mpstripe_fg";
     public static volatile boolean isRunning = false;
 
-    private volatile boolean keepAlive = false;
-    private java.lang.Process proc;
-    private Thread watchdog;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private ConnectivityManager.NetworkCallback netCb;
     private volatile long lastNetSwitchMs = 0;
 
@@ -30,7 +27,7 @@ public class MPStripeService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startFgNotification("MPStripe 多路径聚合运行中");
+        startFgNotification("MPStripe 同进程多路径聚合保活中");
         startCore();
         return START_STICKY;
     }
@@ -38,7 +35,9 @@ public class MPStripeService extends Service {
     private void startFgNotification(String text) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(new NotificationChannel(CH_ID, "MPStripe 多路径保活", NotificationManager.IMPORTANCE_LOW));
+            NotificationChannel ch = new NotificationChannel(CH_ID, "MPStripe 多路径保活", NotificationManager.IMPORTANCE_LOW);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
         }
         PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this, CH_ID)
@@ -48,47 +47,37 @@ public class MPStripeService extends Service {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();
-        if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        else startForeground(1, n);
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(1, n);
+        }
     }
 
     private synchronized void startCore() {
-        keepAlive = true;
         if (wakeLock == null) {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MPStripe::CoreLock");
-            wakeLock.acquire();
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MPStripe::CoreLock");
+                wakeLock.acquire();
+            }
+        }
+        if (wifiLock == null) {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= 29
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "MPStripe::WifiLock");
+                wifiLock.acquire();
+            }
+        }
+        if (!isRunning) {
+            File cfg = new File(getFilesDir(), "config.json");
+            String err = NativeCore.start("127.0.0.1:28080", cfg.getAbsolutePath());
+            isRunning = (err == null || err.isEmpty());
         }
         registerNetworkWatch();
-        if (watchdog == null || !watchdog.isAlive()) {
-            watchdog = new Thread(this::watchdogLoop, "mpstripe-watchdog");
-            watchdog.start();
-        }
-    }
-
-    private void watchdogLoop() {
-        File devNull = new File("/dev/null");
-        File cfg = new File(getFilesDir(), "config.json");
-        String bin = getApplicationInfo().nativeLibraryDir + "/libmpstripe.so";
-        while (keepAlive) {
-            try {
-                java.lang.Process p;
-                synchronized (this) {
-                    if (!keepAlive) break;
-                    ProcessBuilder pb = new ProcessBuilder(bin, "-silent", "-ui", "127.0.0.1:28080", "-c", cfg.getAbsolutePath());
-                    pb.redirectOutput(devNull);
-                    pb.redirectError(devNull);
-                    p = pb.start();
-                    proc = p;
-                    isRunning = true;
-                }
-                p.waitFor();
-            } catch (Exception ignored) {
-            }
-            isRunning = false;
-            if (!keepAlive) break;
-            try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
-        }
     }
 
     private void registerNetworkWatch() {
@@ -106,22 +95,14 @@ public class MPStripeService extends Service {
 
     private void triggerReconnect() {
         long now = System.currentTimeMillis();
-        if (now - lastNetSwitchMs < 2000) return;
+        if (now - lastNetSwitchMs < 1500) return;
         lastNetSwitchMs = now;
-        new Thread(() -> {
-            try {
-                HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:28080/api/reconnect").openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(1500);
-                conn.setReadTimeout(1500);
-                conn.getResponseCode();
-                conn.disconnect();
-            } catch (Exception ignored) {}
-        }).start();
+        if (isRunning) {
+            new Thread(NativeCore::reconnect).start();
+        }
     }
 
     private synchronized void stopCore() {
-        keepAlive = false;
         isRunning = false;
         if (netCb != null) {
             try {
@@ -130,7 +111,8 @@ public class MPStripeService extends Service {
             } catch (Exception ignored) {}
             netCb = null;
         }
-        if (proc != null) { proc.destroy(); proc = null; }
+        try { NativeCore.stop(); } catch (Throwable ignored) {}
+        if (wifiLock != null && wifiLock.isHeld()) { wifiLock.release(); wifiLock = null; }
         if (wakeLock != null && wakeLock.isHeld()) { wakeLock.release(); wakeLock = null; }
     }
 

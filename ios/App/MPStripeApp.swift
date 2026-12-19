@@ -1,9 +1,30 @@
 import MPStripeCore
+import Network
 import SwiftUI
+
+final class NetworkWatch: ObservableObject {
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "org.mpstripe.netwatch")
+    private var lastKey = ""
+
+    func start() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let key = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))"
+            if !self.lastKey.isEmpty && self.lastKey != key && path.status == .satisfied {
+                MobileReconnectDashboard()
+            }
+            self.lastKey = key
+        }
+        monitor.start(queue: queue)
+    }
+}
 
 @main
 struct MPStripeApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var keepAlive = SilentAudioKeepAlive()
+    @StateObject private var netWatch = NetworkWatch()
     @State private var ready = false
     @State private var errText = ""
 
@@ -42,15 +63,21 @@ struct MPStripeApp: App {
             }
             .preferredColorScheme(.dark)
             .onAppear {
+                netWatch.start()
                 let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
                 let cfgPath = docs.appendingPathComponent("config.json").path
                 let err = MobileStartDashboard("127.0.0.1:28080", cfgPath)
                 if !err.isEmpty {
                     errText = err
                 } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        ready = true
-                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { ready = true }
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background {
+                    keepAlive.beginBackgroundTransition()
+                } else if phase == .active {
+                    keepAlive.ensurePlaying()
                 }
             }
         }

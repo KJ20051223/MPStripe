@@ -46,6 +46,13 @@ func StartDashboard(uiAddr string, cfgPath string) string {
 	return ""
 }
 
+// ReconnectDashboard drops and immediately redials all subflows (e.g. on Wi-Fi/5G switch).
+func ReconnectDashboard() {
+	if dashMgr != nil {
+		dashMgr.Reconnect()
+	}
+}
+
 // StopDashboard stops active multipath tunnels managed by the dashboard.
 func StopDashboard() {
 	if dashMgr != nil {
