@@ -142,7 +142,7 @@ func (s *Session) removeSubflow(sf *Subflow) {
 func (s *Session) readLoop(sf *Subflow) {
 	defer s.removeSubflow(sf)
 	for {
-		_ = sf.conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		_ = sf.conn.SetReadDeadline(time.Now().Add(35 * time.Second))
 		f, err := sf.cc.ReadFrame()
 		if err != nil {
 			return
@@ -413,7 +413,7 @@ func (s *Session) sendCtrlAny(f *Frame) bool {
 func (s *Session) maintenanceLoop() {
 	rescueTk := time.NewTicker(200 * time.Millisecond)
 	rateTk := time.NewTicker(1 * time.Second)
-	pingTk := time.NewTicker(2 * time.Second)
+	pingTk := time.NewTicker(3 * time.Second)
 	defer rescueTk.Stop()
 	defer rateTk.Stop()
 	defer pingTk.Stop()
@@ -453,7 +453,7 @@ func (s *Session) maintenanceLoop() {
 				if !sf.IsAlive() {
 					continue
 				}
-				if nowMs-sf.lastRxTs.Load() > 12_000 {
+				if nowMs-sf.lastRxTs.Load() > 25_000 {
 					stale = append(stale, sf)
 					continue
 				}

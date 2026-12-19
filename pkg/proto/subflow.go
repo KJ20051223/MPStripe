@@ -224,7 +224,7 @@ func (s *Subflow) writeOne(f *Frame) error {
 		binary.BigEndian.PutUint64(ts[:], uint64(time.Now().UnixNano()))
 		f = &Frame{Type: FramePing, Payload: ts[:]}
 	}
-	_ = s.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	_ = s.conn.SetWriteDeadline(time.Now().Add(25 * time.Second))
 	return s.cc.WriteFrame(f)
 }
 

@@ -17,6 +17,7 @@ public class MPStripeService extends Service {
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
     private ConnectivityManager.NetworkCallback netCb;
+    private volatile Network lastNetwork = null;
     private volatile long lastNetSwitchMs = 0;
 
     @Override
@@ -86,8 +87,17 @@ public class MPStripeService extends Service {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm == null) return;
             netCb = new ConnectivityManager.NetworkCallback() {
-                @Override public void onAvailable(Network network) { triggerReconnect(); }
-                @Override public void onLost(Network network) { triggerReconnect(); }
+                @Override public void onAvailable(Network network) {
+                    if (network == null) return;
+                    if (lastNetwork == null) {
+                        lastNetwork = network;
+                        return; // initial callback on registration, do NOT drop healthy links
+                    }
+                    if (!network.equals(lastNetwork)) {
+                        lastNetwork = network;
+                        triggerReconnect();
+                    }
+                }
             };
             cm.registerDefaultNetworkCallback(netCb);
         } catch (Exception ignored) {}
