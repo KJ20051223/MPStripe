@@ -1,0 +1,63 @@
+package main
+
+import (
+	"flag"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"mpstripe/pkg/manager"
+	"mpstripe/pkg/webui"
+)
+
+func defaultConfigPath() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "MPStripe", "config.json")
+	}
+	return "config.json"
+}
+
+func openBrowser(url string) {
+	switch runtime.GOOS {
+	case "windows":
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	case "darwin":
+		_ = exec.Command("open", url).Start()
+	default:
+		_ = exec.Command("xdg-open", url).Start()
+	}
+}
+
+func main() {
+	uiAddr := flag.String("ui", "127.0.0.1:28080", "local dashboard listen addr")
+	cfgFlag := flag.String("c", defaultConfigPath(), "config json path")
+	silent := flag.Bool("silent", false, "do not auto-open browser on startup")
+	flag.Parse()
+
+	mgr := manager.New(*cfgFlag)
+	if st := mgr.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
+		_ = mgr.Start()
+	}
+
+	handler := webui.NewHandler(mgr, webui.Options{
+		AutostartSupported: autostartSupported,
+		IsAutostartEnabled: isAutostartEnabled,
+		SetAutostart:       setAutostart,
+		OnQuit: func() {
+			time.Sleep(150 * time.Millisecond)
+			mgr.Stop()
+			os.Exit(0)
+		},
+	})
+
+	if !*silent {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			openBrowser("http://" + *uiAddr + "/")
+		}()
+	}
+	_ = http.ListenAndServe(*uiAddr, handler)
+}

@@ -1,0 +1,26 @@
+name: MPStripe
+options:
+  bundleIdPrefix: org.mpstripe
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  MPStripe:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    info:
+      path: App/Info.plist
+    dependencies:
+      - framework: MPStripeCore.xcframework
+        embed: false
+      - sdk: AVFoundation.framework
+      - sdk: WebKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.mpstripe.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.9"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        ENABLE_BITCODE: "NO"

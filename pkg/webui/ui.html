@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MPStripe 多路径聚合控制台</title>
+<style>
+  :root{
+    --bg:#060a14;--surface:rgba(14,22,40,.82);--surface-2:rgba(20,31,56,.88);
+    --line:rgba(148,163,184,.14);--line-hi:rgba(56,189,248,.38);
+    --text:#f1f5f9;--muted:#94a3b8;--dim:#64748b;
+    --sky:#38bdf8;--emerald:#22c55e;--amber:#f59e0b;--rose:#f43f5e;
+    --radius:16px;--radius-sm:11px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;min-height:100%;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;overflow-x:hidden}
+  body{
+    background:
+      radial-gradient(640px 340px at 12% -6%, rgba(56,189,248,.13), transparent 70%),
+      radial-gradient(560px 320px at 92% 108%, rgba(34,197,94,.09), transparent 70%),
+      var(--bg);
+    padding:16px 14px calc(28px + env(safe-area-inset-bottom));
+  }
+  .wrap{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+  .card{
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px;box-shadow:0 12px 32px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.04);
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  }
+  .hero{display:flex;flex-direction:column;gap:16px}
+  .hero-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .logo{width:42px;height:42px;border-radius:12px;flex-shrink:0;overflow:hidden;
+    box-shadow:0 6px 18px rgba(56,189,248,.22);border:1px solid rgba(255,255,255,.08)}
+  .brand-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  h1{margin:0;font-size:20px;font-weight:700;letter-spacing:-.02em}
+  .sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;
+    padding:3px 10px;border-radius:999px;background:rgba(148,163,184,.12);color:var(--muted);
+    border:1px solid rgba(148,163,184,.16)}
+  .pill .dot{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+  .pill.on{background:rgba(34,197,94,.14);color:#4ade80;border-color:rgba(34,197,94,.32)}
+  .pill.on .dot{background:#22c55e;box-shadow:0 0 8px #22c55e;animation:pulse 1.8s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .kpi{background:rgba(8,14,28,.65);border:1px solid var(--line);border-radius:12px;padding:11px 13px}
+  .kpi-label{font-size:11px;color:var(--muted);margin-bottom:4px}
+  .kpi-val{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    border:1px solid var(--line);background:rgba(24,36,64,.75);color:var(--text);
+    padding:9px 14px;border-radius:var(--radius-sm);cursor:pointer;font-size:13px;font-weight:600;
+    transition:transform .12s,background .15s,border-color .15s;white-space:nowrap;
+  }
+  .btn:active{transform:scale(.97)}
+  .btn:hover{background:rgba(34,51,88,.9);border-color:rgba(148,163,184,.28)}
+  .btn.cta{padding:10px 20px;border-radius:12px;font-size:14px;border:none;color:#03121c;
+    background:linear-gradient(135deg,#38bdf8,#34d399);box-shadow:0 6px 20px rgba(56,189,248,.26)}
+  .btn.cta.stop{background:linear-gradient(135deg,#fb7185,#e11d48);color:#fff;
+    box-shadow:0 6px 20px rgba(244,63,94,.24)}
+  .btn.primary{background:rgba(14,165,233,.18);border-color:rgba(56,189,248,.42);color:#7dd3fc}
+  .btn.danger{background:rgba(244,63,94,.12);border-color:rgba(244,63,94,.3);color:#fda4af}
+  .btn.icon-btn{padding:8px 10px;min-width:38px}
+  .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+  .sec-head h2{margin:0;font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+  .muted{color:var(--muted);font-size:12px;line-height:1.5}
+  .errbox{background:rgba(244,63,94,.12);border:1px solid rgba(244,63,94,.38);color:#fda4af;
+    padding:11px 14px;border-radius:12px;font-size:13px;display:none;word-break:break-word}
+  .grid-2{display:grid;grid-template-columns:1.5fr 1fr;gap:12px}
+  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+  .input-wrap{position:relative;display:flex;align-items:center}
+  input,textarea{
+    width:100%;min-width:0;background:rgba(7,12,24,.88);border:1px solid var(--line);
+    color:var(--text);padding:10px 12px;border-radius:10px;font-size:14px;outline:none;
+    transition:border-color .15s,box-shadow .15s;
+  }
+  input:focus,textarea:focus{border-color:var(--line-hi);box-shadow:0 0 0 3px rgba(56,189,248,.12)}
+  .eye-btn{position:absolute;right:8px;background:none;border:none;color:var(--muted);
+    cursor:pointer;padding:6px;font-size:14px;line-height:1}
+  .switch{position:relative;display:inline-flex;align-items:center;cursor:pointer;flex-shrink:0}
+  .switch input{position:absolute;opacity:0;width:0;height:0}
+  .slider{width:42px;height:24px;border-radius:999px;background:#1e293b;
+    border:1px solid rgba(148,163,184,.2);transition:background .2s;position:relative}
+  .slider::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;
+    border-radius:50%;background:#cbd5e1;transition:transform .2s,background .2s}
+  .switch input:checked + .slider{background:rgba(34,197,94,.32);border-color:rgba(34,197,94,.65)}
+  .switch input:checked + .slider::after{transform:translateX(18px);background:#4ade80}
+  .list{display:flex;flex-direction:column;gap:10px}
+  .item-card{background:rgba(8,14,28,.66);border:1px solid var(--line);border-radius:12px;padding:10px}
+  .relay-grid{display:grid;grid-template-columns:44px 140px 1fr 42px;gap:8px;align-items:center}
+  .fwd-grid{display:grid;grid-template-columns:130px 155px 82px 1fr 42px;gap:8px;align-items:center}
+  .sf-item{background:rgba(8,14,28,.7);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .sf-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+  .sf-name{font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px}
+  .sf-meta{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;
+    display:flex;gap:10px;flex-wrap:wrap}
+  .bar-bg{height:7px;background:rgba(30,41,59,.9);border-radius:99px;overflow:hidden;margin-top:8px}
+  .bar-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#38bdf8,#34d399);transition:width .35s ease}
+  .empty{padding:18px 12px;text-align:center;color:var(--muted);font-size:13px;
+    border:1px dashed rgba(148,163,184,.2);border-radius:12px}
+  .toast{position:fixed;left:50%;bottom:calc(22px + env(safe-area-inset-bottom));transform:translateX(-50%);
+    background:rgba(15,23,42,.96);border:1px solid var(--line-hi);color:var(--text);
+    padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;display:none;
+    box-shadow:0 10px 30px rgba(0,0,0,.48);z-index:99;max-width:90vw;text-align:center}
+  .modal-bg{position:fixed;inset:0;background:rgba(2,6,18,.72);backdrop-filter:blur(6px);
+    display:none;align-items:center;justify-content:center;padding:16px;z-index:90}
+  .modal-bg.open{display:flex}
+  .modal{width:100%;max-width:520px;background:#0e172a;border:1px solid rgba(148,163,184,.22);
+    border-radius:18px;padding:18px;box-shadow:0 24px 64px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:12px}
+  .modal h3{margin:0;font-size:16px}
+  .modal textarea{min-height:118px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .modal-act{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+  @media(max-width:680px){
+    body{padding:12px 10px calc(24px + env(safe-area-inset-bottom))}
+    .card{padding:14px;border-radius:14px}
+    .hero-top{flex-direction:column;align-items:stretch}
+    .btn.cta{width:100%;padding:12px 18px}
+    .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .actions .btn{width:100%;padding:10px 8px;font-size:13px}
+    .kpis{gap:8px}
+    .kpi{padding:10px 10px}
+    .kpi-val{font-size:15px}
+    .grid-2{grid-template-columns:1fr}
+    input,textarea{font-size:16px;padding:10px 11px}
+    .relay-grid{grid-template-columns:44px 1fr 42px;grid-template-areas:"sw nm del" "ad ad ad"}
+    .relay-grid .r-sw{grid-area:sw}.relay-grid .r-nm{grid-area:nm}
+    .relay-grid .r-ad{grid-area:ad}.relay-grid .r-del{grid-area:del}
+    .fwd-grid{grid-template-columns:1fr 82px 42px;grid-template-areas:"fn ft fd" "fl fl fl" "fu fu fu"}
+    .fwd-grid .f-nm{grid-area:fn}.fwd-grid .f-tg{grid-area:ft}.fwd-grid .f-del{grid-area:fd}
+    .fwd-grid .f-ls{grid-area:fl}.fwd-grid .f-ud{grid-area:fu}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card hero">
+    <div class="hero-top">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect width="64" height="64" rx="16" fill="#0A1328"/>
+          <path d="M11 20C27 20 31 28 45 30" stroke="#38BDF8" stroke-width="4.2" stroke-linecap="round"/>
+          <path d="M10 32H51" stroke="#60A5FA" stroke-width="4.8" stroke-linecap="round"/>
+          <path d="M11 44C27 44 31 36 45 34" stroke="#22C55E" stroke-width="4.2" stroke-linecap="round"/>
+          <path d="M42 23L53 32L42 41" stroke="#F8FAFC" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <div class="brand-title">
+            <h1>MPStripe</h1>
+            <span id="statusPill" class="pill"><span class="dot"></span><span id="statusTxt">未启动</span></span>
+          </div>
+          <div class="sub">多路径单连接带宽聚合引擎</div>
+        </div>
+      </div>
+      <button id="toggleBtn" class="btn cta" onclick="toggleRun()">启动聚合</button>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-label">在线路径</div><div id="kpiOnline" class="kpi-val">0 / 0</div></div>
+      <div class="kpi"><div class="kpi-label">累计下行</div><div id="kpiRx" class="kpi-val">0.0 MB</div></div>
+      <div class="kpi"><div class="kpi-label">最低延迟</div><div id="kpiRtt" class="kpi-val">-- ms</div></div>
+    </div>
+
+    <div class="actions">
+      <button class="btn primary" onclick="saveConfig()">保存并应用</button>
+      <button class="btn" onclick="openImportModal()">导入分享码</button>
+      <button class="btn" onclick="openExportModal()">导出分享码</button>
+      <label id="autostartWrap" class="btn" style="display:none;gap:8px;user-select:none">
+        <span>开机自启</span>
+        <span class="switch"><input id="autostartChk" type="checkbox" onchange="toggleAutostart(this.checked)"><span class="slider"></span></span>
+      </label>
+      <button class="btn danger" onclick="openQuitModal()">退出程序</button>
+    </div>
+  </div>
+
+  <div id="errBox" class="errbox"></div>
+
+  <div class="card">
+    <div class="sec-head">
+      <h2>实时分片监控</h2>
+      <span id="activeCount" class="muted">0 路在线</span>
+    </div>
+    <div id="sfList" class="list">
+      <div class="empty">请先在下方填写 PSK 并添加至少 1 条前置路径，点击「保存并应用」→「启动聚合」。</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head"><h2>基础鉴权与本地 SOCKS5</h2></div>
+    <div class="grid-2">
+      <div class="field">
+        <label>服务端预共享密钥 PSK（默认空白，零内置）</label>
+        <div class="input-wrap">
+          <input id="psk" type="password" autocomplete="off" placeholder="粘贴服务端 PSK 密钥" style="padding-right:38px">
+          <button type="button" class="eye-btn" onclick="togglePsk()" title="显示/隐藏密钥">👁</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>本地 SOCKS5 监听（留空关闭）</label>
+        <input id="socks5" autocomplete="off" placeholder="127.0.0.1:10808">
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head">
+      <h2>复用前置路径</h2>
+      <button class="btn primary" onclick="addRelay()">+ 添加路径</button>
+    </div>
+    <div class="muted" style="margin:-6px 0 12px">拨动开关即可自由调整复用几路，支持热重载立即生效。</div>
+    <div id="relayList" class="list"></div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head">
+      <h2>本地出口端口映射</h2>
+      <button class="btn primary" onclick="addFwd()">+ 添加映射</button>
+    </div>
+    <div class="muted" style="margin:-6px 0 12px">填写本地监听端口与服务端对应的目标出口编号（1–255）；UDP 转发地址为可选项，留空则仅启用 TCP 聚合。</div>
+    <div id="fwdList" class="list"></div>
+  </div>
+</div>
+
+<div id="modalBg" class="modal-bg" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <h3 id="modalTitle"></h3>
+    <div id="modalDesc" class="muted"></div>
+    <textarea id="modalInput" style="display:none" placeholder="粘贴 mpstripe://... 分享码或 JSON 配置"></textarea>
+    <div id="modalAct" class="modal-act"></div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+let cfg = {psk:'', relays:[], forwards:[], socks5_listen:'127.0.0.1:10808'};
+let running = false;
+const $ = id => document.getElementById(id);
+
+function toast(msg){
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._tm); t._tm = setTimeout(()=>t.style.display='none', 2600);
+}
+function esc(s){ return String(s||'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function togglePsk(){ const el=$('psk'); el.type = el.type==='password'?'text':'password'; }
+
+function renderForm(){
+  $('psk').value = cfg.psk || '';
+  $('socks5').value = cfg.socks5_listen || '';
+  const rl = $('relayList');
+  if(!(cfg.relays||[]).length){
+    rl.innerHTML = '<div class="empty">暂无前置路径，点击右上角「+ 添加路径」或顶部「导入分享码」。</div>';
+  } else {
+    rl.innerHTML = cfg.relays.map((r,i)=>`
+      <div class="item-card"><div class="relay-grid">
+        <label class="switch r-sw" title="启用/停用该路径">
+          <input type="checkbox" ${r.enabled!==false?'checked':''} onchange="cfg.relays[${i}].enabled=this.checked">
+          <span class="slider"></span>
+        </label>
+        <input class="r-nm" value="${esc(r.name)}" placeholder="线路名称 (如 线路1)" oninput="cfg.relays[${i}].name=this.value">
+        <input class="r-ad" value="${esc(r.addr)}" placeholder="入口 IP:端口 (如 1.2.3.4:10000)" oninput="cfg.relays[${i}].addr=this.value">
+        <button class="btn danger icon-btn r-del" title="删除" onclick="cfg.relays.splice(${i},1);renderForm()">✕</button>
+      </div></div>`).join('');
+  }
+  const fl = $('fwdList');
+  if(!(cfg.forwards||[]).length){
+    fl.innerHTML = '<div class="empty">暂无本地端口映射，点击右上角「+ 添加映射」或顶部「导入分享码」。</div>';
+  } else {
+    fl.innerHTML = cfg.forwards.map((f,i)=>`
+      <div class="item-card"><div class="fwd-grid">
+        <input class="f-nm" value="${esc(f.name)}" placeholder="出口名称 (如 出口1)" oninput="cfg.forwards[${i}].name=this.value">
+        <input class="f-ls" value="${esc(f.listen)}" placeholder="127.0.0.1:18001" oninput="cfg.forwards[${i}].listen=this.value">
+        <input class="f-tg" type="number" min="1" max="255" value="${f.target||1}" title="出口编号" placeholder="编号" oninput="cfg.forwards[${i}].target=Math.max(1,Math.min(255,Number(this.value)||1))">
+        <input class="f-ud" value="${esc(f.udp_remote||'')}" placeholder="可选 UDP 转发 IP:端口" oninput="cfg.forwards[${i}].udp_remote=this.value">
+        <button class="btn danger icon-btn f-del" title="删除" onclick="cfg.forwards.splice(${i},1);renderForm()">✕</button>
+      </div></div>`).join('');
+  }
+}
+
+function addRelay(){ cfg.relays=cfg.relays||[]; cfg.relays.push({name:'路径 '+(cfg.relays.length+1), addr:'', enabled:true}); renderForm(); }
+function addFwd(){ cfg.forwards=cfg.forwards||[]; const n=cfg.forwards.length+1; cfg.forwards.push({name:'出口 '+n, listen:'127.0.0.1:'+(18000+n), target:n, udp_remote:''}); renderForm(); }
+function collectForm(){ cfg.psk=$('psk').value.trim(); cfg.socks5_listen=$('socks5').value.trim(); return cfg; }
+
+async function saveConfig(){
+  collectForm();
+  const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(cfg)});
+  const d = await r.json();
+  if(!r.ok) return toast('保存失败: ' + (d.error||''));
+  toast(running ? '已保存并热重载生效' : '配置已保存');
+  pollState();
+}
+async function toggleRun(){
+  if(!running){ await saveConfig(); }
+  const r = await fetch(running ? '/api/stop' : '/api/start', {method:'POST'});
+  const d = await r.json();
+  if(!r.ok) return toast('操作失败: ' + (d.error||''));
+  toast(running ? '已停止聚合服务' : '已启动多路径聚合');
+  pollState();
+}
+async function toggleAutostart(enabled){
+  const r = await fetch('/api/autostart', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled})});
+  const d = await r.json();
+  if(!r.ok){ $('autostartChk').checked=!enabled; return toast('设置失败: '+(d.error||'')); }
+  $('autostartChk').checked = !!d.autostart_enabled;
+  toast(d.autostart_enabled ? '已开启开机静默自启' : '已关闭开机自启');
+}
+function toB64(str){
+  const bytes = new TextEncoder().encode(str);
+  let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function fromB64(b64){
+  b64 = b64.replace(/-/g,'+').replace(/_/g,'/');
+  while(b64.length % 4) b64 += '=';
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function closeModal(){ $('modalBg').classList.remove('open'); }
+function openModal(title, desc, showInput, initVal, readonly, buttons){
+  $('modalTitle').textContent = title;
+  $('modalDesc').textContent = desc;
+  const ta = $('modalInput');
+  ta.style.display = showInput ? 'block' : 'none';
+  ta.value = initVal || ''; ta.readOnly = !!readonly;
+  $('modalAct').innerHTML = buttons;
+  $('modalBg').classList.add('open');
+}
+async function pasteClip(){
+  try{
+    if(window.AndroidBridge && window.AndroidBridge.readClipboard){
+      $('modalInput').value = (window.AndroidBridge.readClipboard()||'').trim();
+      return toast('已从剪贴板读取');
+    }
+    $('modalInput').value = (await navigator.clipboard.readText()).trim();
+    toast('已从剪贴板读取');
+  }catch{ toast('请长按输入框手动粘贴'); }
+}
+async function copyModalText(){
+  const txt = $('modalInput').value;
+  if(window.AndroidBridge && window.AndroidBridge.copyText){ window.AndroidBridge.copyText(txt); return toast('已复制到剪贴板'); }
+  if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iosCopy){
+    window.webkit.messageHandlers.iosCopy.postMessage(txt); return toast('已复制到剪贴板');
+  }
+  try{ await navigator.clipboard.writeText(txt); toast('已复制到剪贴板'); }
+  catch{ $('modalInput').select(); document.execCommand('copy'); toast('已复制'); }
+}
+function openImportModal(){
+  openModal('导入分享码 / JSON', '粘贴 mpstripe:// 分享码或完整 JSON 配置，导入后自动保存到本机。', true, '', false,
+    '<button class="btn" onclick="pasteClip()">从剪贴板粘贴</button>' +
+    '<button class="btn" onclick="closeModal()">取消</button>' +
+    '<button class="btn primary" onclick="applyImport()">导入并保存</button>');
+}
+async function applyImport(){
+  const raw = $('modalInput').value.trim();
+  if(!raw) return toast('请先粘贴分享码或 JSON');
+  try{
+    const txt = raw.startsWith('mpstripe://') ? fromB64(raw.slice(11)) : raw;
+    const obj = JSON.parse(txt);
+    if(!obj || typeof obj !== 'object') throw new Error('格式无效');
+    cfg = Object.assign({psk:'', relays:[], forwards:[], socks5_listen:'127.0.0.1:10808'}, obj);
+    renderForm(); closeModal(); await saveConfig();
+  }catch(e){ toast('导入失败: ' + e.message); }
+}
+function openExportModal(){
+  collectForm();
+  const link = 'mpstripe://' + toB64(JSON.stringify(cfg));
+  openModal('导出分享码', '将该分享码发给其他设备，点击「导入分享码」即可一键同步配置。', true, link, true,
+    '<button class="btn" onclick="closeModal()">关闭</button>' +
+    '<button class="btn primary" onclick="copyModalText()">复制分享码</button>');
+}
+function openQuitModal(){
+  openModal('退出 MPStripe', '确定完全停止多路径聚合并退出后台程序吗？', false, '', false,
+    '<button class="btn" onclick="closeModal()">取消</button>' +
+    '<button class="btn danger" onclick="doQuit()">确认退出</button>');
+}
+async function doQuit(){
+  closeModal();
+  if(window.AndroidBridge && window.AndroidBridge.stopServiceAndExit){ window.AndroidBridge.stopServiceAndExit(); return; }
+  await fetch('/api/quit', {method:'POST'});
+  document.body.innerHTML = '<div style="padding:60px 20px;text-align:center;color:#94a3b8">MPStripe 已安全退出，可关闭此页面。</div>';
+}
+
+function renderStats(st){
+  running = !!st.running;
+  if(st.autostart_supported){ $('autostartWrap').style.display='inline-flex'; $('autostartChk').checked=!!st.autostart_enabled; }
+  $('statusTxt').textContent = running ? '运行中' : '未启动';
+  $('statusPill').className = 'pill' + (running ? ' on' : '');
+  const tb = $('toggleBtn');
+  tb.textContent = running ? '停止聚合' : '启动聚合';
+  tb.className = 'btn cta' + (running ? ' stop' : '');
+  const eb = $('errBox');
+  if(st.last_error){ eb.textContent='提示：'+st.last_error; eb.style.display='block'; } else { eb.style.display='none'; }
+
+  const sfs = st.subflows || [];
+  const alive = sfs.filter(x=>x.alive);
+  const totRxBytes = sfs.reduce((a,b)=>a+(b.rx_bytes||0), 0);
+  const minRtt = alive.length ? Math.min(...alive.map(x=>x.rtt_ms||0).filter(x=>x>0)) : 0;
+  $('activeCount').textContent = alive.length + ' / ' + sfs.length + ' 路在线';
+  $('kpiOnline').textContent = alive.length + ' / ' + sfs.length;
+  $('kpiRx').textContent = (totRxBytes/1048576).toFixed(1) + ' MB';
+  $('kpiRtt').textContent = (minRtt && isFinite(minRtt)) ? minRtt.toFixed(0) + ' ms' : '-- ms';
+
+  if(!running || !sfs.length){
+    $('sfList').innerHTML = `<div class="empty">${running ? '正在建立多路加密隧道...' : '服务未启动，配置完成后点击上方「启动聚合」。'}</div>`;
+    return;
+  }
+  const denom = totRxBytes || 1;
+  sfs.sort((a,b)=>a.id-b.id);
+  $('sfList').innerHTML = sfs.map(s=>{
+    const pct = ((s.rx_bytes||0)*100/denom).toFixed(1);
+    const pill = !s.alive ? '<span class="pill" style="color:#fda4af">重连中</span>'
+      : (s.penalized ? '<span class="pill" style="color:#fcd34d">限速避让</span>' : '<span class="pill on"><span class="dot"></span>在线</span>');
+    const rxMB = ((s.rx_bytes||0)/1048576).toFixed(2), txMB = ((s.tx_bytes||0)/1048576).toFixed(2);
+    return `<div class="sf-item">
+      <div class="sf-top"><span class="sf-name">#${s.id} ${esc(s.name)}</span>${pill}</div>
+      <div class="sf-meta"><span>RTT <b>${(s.rtt_ms||0).toFixed(1)} ms</b></span><span>cwnd ${s.cwnd}</span><span>↓ ${rxMB} MB (${pct}%)</span><span>↑ ${txMB} MB</span></div>
+      <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
+    </div>`;
+  }).join('');
+}
+
+let inited = false;
+async function pollState(){
+  try{
+    const st = await (await fetch('/api/state')).json();
+    if(!inited){ cfg = st.config || cfg; renderForm(); inited = true; }
+    renderStats(st);
+  }catch{}
+}
+pollState();
+setInterval(pollState, 1500);
+</script>
+</body>
+</html>

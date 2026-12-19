@@ -1,0 +1,98 @@
+package mobile
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"sync"
+
+	"mpstripe/pkg/client"
+	"mpstripe/pkg/manager"
+	"mpstripe/pkg/webui"
+)
+
+var (
+	mu       sync.Mutex
+	active   *client.Client
+	dashMgr  *manager.Manager
+	dashLn   net.Listener
+	dashOnce sync.Once
+)
+
+// StartDashboard starts the embedded local WebUI and MPStripe manager for iOS/mobile apps.
+// Returns an empty string on success or an error message on failure.
+func StartDashboard(uiAddr string, cfgPath string) string {
+	var startErr error
+	dashOnce.Do(func() {
+		mgr := manager.New(cfgPath)
+		if st := mgr.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
+			_ = mgr.Start()
+		}
+		ln, err := net.Listen("tcp", uiAddr)
+		if err != nil {
+			startErr = err
+			return
+		}
+		dashMgr = mgr
+		dashLn = ln
+		handler := webui.NewHandler(mgr, webui.Options{
+			OnQuit: func() { mgr.Stop() },
+		})
+		go func() { _ = http.Serve(ln, handler) }()
+	})
+	if startErr != nil {
+		return startErr.Error()
+	}
+	return ""
+}
+
+// StopDashboard stops active multipath tunnels managed by the dashboard.
+func StopDashboard() {
+	if dashMgr != nil {
+		dashMgr.Stop()
+	}
+}
+
+// Start starts a standalone client from a raw JSON config (for PacketTunnelProvider).
+func Start(configJSON string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if active != nil {
+		active.Stop()
+		active = nil
+	}
+	var cfg client.Config
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return err
+	}
+	cl, err := client.New(cfg)
+	if err != nil {
+		return err
+	}
+	if err := cl.Start(); err != nil {
+		return err
+	}
+	active = cl
+	return nil
+}
+
+// Stop shuts down the standalone client.
+func Stop() {
+	mu.Lock()
+	defer mu.Unlock()
+	if active != nil {
+		active.Stop()
+		active = nil
+	}
+}
+
+// StatusJSON returns live subflow stats as JSON.
+func StatusJSON() string {
+	mu.Lock()
+	cl := active
+	mu.Unlock()
+	if cl == nil {
+		return `{"running":false,"subflows":[]}`
+	}
+	return string(cl.StatusJSON())
+}

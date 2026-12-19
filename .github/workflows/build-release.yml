@@ -1,0 +1,61 @@
+name: Build MPStripe Releases
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Run unit tests
+        run: go test -count=3 -timeout 20s ./...
+      - name: Build Windows GUI EXE
+        run: |
+          mkdir -p out
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w -H=windowsgui" \
+            -o out/MPStripe-Windows.exe ./cmd/mpstripe-gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MPStripe-Windows-exe
+          path: out/MPStripe-Windows.exe
+
+  build-ios-ipa:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Install XcodeGen and gomobile
+        run: |
+          brew install xcodegen
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          go get golang.org/x/mobile/bind@latest
+          gomobile init
+      - name: Build MPStripeCore.xcframework (iOS arm64)
+        run: |
+          gomobile bind -v -target=ios/arm64 -iosversion=15.0 -ldflags="-s -w" \
+            -o ios/MPStripeCore.xcframework ./pkg/mobile
+      - name: Generate Xcode project and build unsigned IPA
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project MPStripe.xcodeproj -scheme MPStripe \
+            -configuration Release -sdk iphoneos -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build" build
+          mkdir -p Payload
+          cp -R build/MPStripe.app Payload/MPStripe.app
+          zip -qry MPStripe-iOS.ipa Payload
+          ls -lh MPStripe-iOS.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MPStripe-iOS-ipa
+          path: ios/MPStripe-iOS.ipa

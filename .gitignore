@@ -1,0 +1,18 @@
+# Local personal configs, share codes, signing keys, and build outputs
+dist/
+out/
+*.exe
+*.apk
+*.ipa
+*.so
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+config.json
+*分享码*.txt
+ios/MPStripeCore.xcframework/
+ios/MPStripe.xcodeproj/
+ios/build/
+ios/Payload/
+.DS_Store
