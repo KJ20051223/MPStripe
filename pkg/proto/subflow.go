@@ -10,11 +10,11 @@ import (
 
 const (
 	MinCwnd      int32 = 2
-	InitCwnd     int32 = 16
-	MaxCwnd      int32 = 64
-	SendQDepth         = 192
+	InitCwnd     int32 = 24
+	MaxCwnd      int32 = 96
+	SendQDepth         = 256
 	HiCtrlQDepth       = 256
-	AckQDepth          = 512
+	AckQDepth          = 768
 )
 
 type SubflowStats struct {
@@ -79,6 +79,11 @@ func NewSubflow(id uint32, name string, conn net.Conn, cc *CryptoConn) *Subflow 
 	sf.alive.Store(true)
 	sf.cwnd.Store(InitCwnd)
 	sf.lastRxTs.Store(time.Now().UnixMilli())
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(2 * 1024 * 1024)
+		_ = tc.SetWriteBuffer(2 * 1024 * 1024)
+	}
 	return sf
 }
 

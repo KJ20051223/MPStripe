@@ -225,10 +225,10 @@ func (c *Client) startForward(fw ForwardRule) error {
 				defer st.Close()
 				var wg sync.WaitGroup
 				wg.Add(2)
-				go func() { defer wg.Done(); _, _ = io.Copy(st, lc); _ = st.CloseWrite() }()
+				go func() { defer wg.Done(); _, _ = io.CopyBuffer(st, lc, make([]byte, 128*1024)); _ = st.CloseWrite() }()
 				go func() {
 					defer wg.Done()
-					_, _ = io.Copy(lc, st)
+					_, _ = io.CopyBuffer(lc, st, make([]byte, 128*1024))
 					if tc, ok := lc.(*net.TCPConn); ok {
 						_ = tc.CloseWrite()
 					}

@@ -14,7 +14,7 @@ import (
 
 const (
 	HandshakeLen = 48
-	MaxChunkSize = 24 * 1024
+	MaxChunkSize = 32 * 1024
 	MaxFrameSize = MaxChunkSize + 64
 
 	FrameOpen   byte = 0x01
@@ -123,14 +123,15 @@ func ParseHandshake(psk, buf []byte) (uint64, []byte, bool) {
 }
 
 type CryptoConn struct {
-	r     io.Reader
-	w     io.Writer
-	tx    cipher.AEAD
-	rx    cipher.AEAD
-	txSeq uint64
-	rxSeq uint64
-	txBuf []byte
-	rxBuf []byte
+	r        io.Reader
+	w        io.Writer
+	tx       cipher.AEAD
+	rx       cipher.AEAD
+	txSeq    uint64
+	rxSeq    uint64
+	plainBuf []byte
+	txBuf    []byte
+	rxBuf    []byte
 }
 
 func NewCryptoConn(r io.Reader, w io.Writer, psk, nonce []byte, isServer bool) (*CryptoConn, error) {
@@ -148,7 +149,7 @@ func NewCryptoConn(r io.Reader, w io.Writer, psk, nonce []byte, isServer bool) (
 	}
 	return &CryptoConn{
 		r: r, w: w, tx: tx, rx: rx,
-		txBuf: make([]byte, 0, MaxFrameSize+64),
+		plainBuf: make([]byte, 13+MaxChunkSize+64), txBuf: make([]byte, 2, 2+MaxFrameSize+64),
 		rxBuf: make([]byte, MaxFrameSize+64),
 	}, nil
 }
@@ -158,7 +159,7 @@ func (c *CryptoConn) WriteFrame(f *Frame) error {
 	if plen > MaxChunkSize+64 {
 		return ErrBadFrame
 	}
-	plain := make([]byte, 13+plen)
+	plain := c.plainBuf[:13+plen]
 	plain[0] = f.Type
 	binary.BigEndian.PutUint32(plain[1:5], f.StreamID)
 	binary.BigEndian.PutUint32(plain[5:9], f.Seq)
@@ -170,16 +171,11 @@ func (c *CryptoConn) WriteFrame(f *Frame) error {
 	binary.BigEndian.PutUint64(nonce[4:12], c.txSeq)
 	c.txSeq++
 
-	ct := c.tx.Seal(c.txBuf[:0], nonce[:], plain, nil)
-	var hdr [2]byte
-	binary.BigEndian.PutUint16(hdr[:], uint16(len(ct)))
-	// Obfuscate length header using sequence bytes
-	hdr[0] ^= byte(c.txSeq)
-	hdr[1] ^= byte(c.txSeq >> 8)
-	if _, err := c.w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err := c.w.Write(ct)
+	out := c.tx.Seal(c.txBuf[:2], nonce[:], plain, nil)
+	binary.BigEndian.PutUint16(out[:2], uint16(len(out)-2))
+	out[0] ^= byte(c.txSeq)
+	out[1] ^= byte(c.txSeq >> 8)
+	_, err := c.w.Write(out)
 	return err
 }
 

@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	SmallFlowThreshold = 2  // first 2 chunks (~48KB) take lowest-RTT path; >=2 stripe across ALL 5 paths!
-	WinUpdateThreshold = 32 // send WINDOW_UPDATE after consuming 32 chunks
+	SmallFlowThreshold = 2  // first 2 chunks take lowest-RTT path; >=2 stripe across ALL healthy paths
+	WinUpdateThreshold = 48 // send WINDOW_UPDATE after consuming 48 chunks
 )
 
 var (

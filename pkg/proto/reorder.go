@@ -3,8 +3,8 @@ package proto
 import "errors"
 
 const (
-	MaxReorderChunks = 256 // ~6 MiB upper bound per stream
-	InitialWindow    = 160 // ~3.8 MiB initial receive window
+	MaxReorderChunks = 384 // ~12 MiB upper bound per stream
+	InitialWindow    = 256 // ~8 MiB initial receive window
 )
 
 var ErrReorderOverflow = errors.New("reorder buffer overflow")

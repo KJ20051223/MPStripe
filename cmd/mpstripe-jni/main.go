@@ -39,7 +39,7 @@ var (
 )
 
 //export Java_org_mpstripe_app_NativeCore_start
-func Java_org_mpstripe_app_NativeCore_start(env *C.JNIEnv, _ C.jclass, jUI C.jstring, jCfg C.jstring) C.jstring {
+func Java_org_mpstripe_app_NativeCore_start(env *C.JNIEnv, cls C.jclass, jUI C.jstring, jCfg C.jstring) C.jstring {
 	cUI := C.jstr_to_cstr(env, jUI)
 	cCfg := C.jstr_to_cstr(env, jCfg)
 	uiAddr := C.GoString(cUI)
@@ -75,7 +75,7 @@ func Java_org_mpstripe_app_NativeCore_start(env *C.JNIEnv, _ C.jclass, jUI C.jst
 }
 
 //export Java_org_mpstripe_app_NativeCore_reconnect
-func Java_org_mpstripe_app_NativeCore_reconnect(_ *C.JNIEnv, _ C.jclass) {
+func Java_org_mpstripe_app_NativeCore_reconnect(env *C.JNIEnv, cls C.jclass) {
 	mu.Lock()
 	m := mgr
 	mu.Unlock()
@@ -85,7 +85,7 @@ func Java_org_mpstripe_app_NativeCore_reconnect(_ *C.JNIEnv, _ C.jclass) {
 }
 
 //export Java_org_mpstripe_app_NativeCore_stop
-func Java_org_mpstripe_app_NativeCore_stop(_ *C.JNIEnv, _ C.jclass) {
+func Java_org_mpstripe_app_NativeCore_stop(env *C.JNIEnv, cls C.jclass) {
 	mu.Lock()
 	m, s, l := mgr, srv, ln
 	mgr, srv, ln = nil, nil, nil

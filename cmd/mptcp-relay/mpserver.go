@@ -104,19 +104,24 @@ func (m *MPServer) handleStream(st *proto.Stream) {
 		return
 	}
 	defer dst.Close()
+	if tc, ok := dst.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(dst, st)
+		buf := make([]byte, 128*1024)
+		_, _ = io.CopyBuffer(dst, st, buf)
 		if tc, ok := dst.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(st, dst)
+		buf := make([]byte, 128*1024)
+		_, _ = io.CopyBuffer(st, dst, buf)
 		_ = st.CloseWrite()
 	}()
 	wg.Wait()
