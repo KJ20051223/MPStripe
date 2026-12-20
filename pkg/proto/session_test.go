@@ -49,7 +49,9 @@ func TestSingleConnection5PathStriping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		clientSess.AddSubflow(NewSubflow(i, "relay", cConn, cc))
+		csf := NewSubflow(i, "relay", cConn, cc)
+		clientSess.AddSubflow(csf)
+		csf.EnqueueCtrl(&Frame{Type: FrameHello, Seq: LocalCaps, Extra: i, Payload: []byte("relay")})
 		serverSess.AddSubflow(NewSubflow(i, "relay", sConn, sc))
 	}
 
@@ -108,5 +110,25 @@ func TestSingleConnection5PathStriping(t *testing.T) {
 	}
 	if activePaths < 5 {
 		t.Fatalf("expected all 5 subflows to carry striped chunks, got %d: %+v", activePaths, clientSess.Stats())
+	}
+
+	// Verify short-stream anti-resurrection: a late duplicate FrameOpen for a closed stream must NOT reopen it
+	shortSt, err := clientSess.OpenStream(TargetDefault, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvShort, err := serverSess.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = shortSt.Close()
+	_ = srvShort.Close()
+	time.Sleep(50 * time.Millisecond)
+	// Inject a synthetic late duplicate FrameOpen with the closed stream's ID
+	clientSess.sendCtrlAny(&Frame{Type: FrameOpen, StreamID: shortSt.ID, Extra: uint32(TargetDefault)})
+	select {
+	case ghost := <-serverSess.acceptCh:
+		t.Fatalf("late duplicate FrameOpen resurrected closed stream #%d", ghost.ID)
+	case <-time.After(150 * time.Millisecond):
 	}
 }

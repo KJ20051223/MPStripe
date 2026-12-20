@@ -28,6 +28,9 @@ const (
 	FrameWindow   byte = 0x09
 	FrameAckBatch byte = 0x0A
 
+	CapAckBatch uint32 = 1 << 0
+	LocalCaps   uint32 = CapAckBatch
+
 	TargetDefault byte = 1
 	TargetDirect  byte = 4
 )

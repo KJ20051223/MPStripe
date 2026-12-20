@@ -88,22 +88,41 @@ var srvBufPool = sync.Pool{
 	New: func() any { b := make([]byte, 64*1024); return &b },
 }
 
+func isDisallowedDirectAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
 func (m *MPServer) handleStream(st *proto.Stream) {
 	defer st.Close()
 	var target string
+	var resolved string
 	if st.Target == proto.TargetDirect {
 		if !m.cfg.AllowDir || st.TargetAddr == "" {
 			return
 		}
-		target = st.TargetAddr
+		resolved = m.res.ResolveTCP(st.TargetAddr)
+		if isDisallowedDirectAddr(resolved) {
+			log.Printf("[mpstripe] blocked private/loopback direct target %s -> %s", st.TargetAddr, resolved)
+			return
+		}
 	} else {
 		key := fmt.Sprintf("%d", st.Target)
 		target = m.cfg.Targets[key]
 		if target == "" {
 			return
 		}
+		resolved = m.res.ResolveTCP(target)
 	}
-	dst, err := m.dialer.Dial("tcp", m.res.ResolveTCP(target))
+	dst, err := m.dialer.Dial("tcp", resolved)
 	if err != nil {
 		return
 	}

@@ -17,10 +17,11 @@ type Session struct {
 	subflows []*Subflow
 	rrCursor atomic.Uint32
 
-	stMu     sync.RWMutex
-	streams  map[uint32]*Stream
-	nextSID  atomic.Uint32
-	acceptCh chan *Stream
+	stMu          sync.RWMutex
+	streams       map[uint32]*Stream
+	closedStreams map[uint32]int64 // prevents late broadcast FrameOpen from resurrecting short streams
+	nextSID       atomic.Uint32
+	acceptCh      chan *Stream
 	slotCh   chan struct{}
 
 	closed    chan struct{}
@@ -30,12 +31,13 @@ type Session struct {
 
 func NewSession(id uint64, isServer bool) *Session {
 	s := &Session{
-		ID:       id,
-		isServer: isServer,
-		streams:  make(map[uint32]*Stream, 32),
-		acceptCh: make(chan *Stream, 64),
-		slotCh:   make(chan struct{}, 1),
-		closed:   make(chan struct{}),
+		ID:            id,
+		isServer:      isServer,
+		streams:       make(map[uint32]*Stream, 32),
+		closedStreams: make(map[uint32]int64, 64),
+		acceptCh:      make(chan *Stream, 256),
+		slotCh:        make(chan struct{}, 1),
+		closed:        make(chan struct{}),
 	}
 	if isServer {
 		s.nextSID.Store(2)
@@ -87,6 +89,9 @@ func (s *Session) AddSubflow(sf *Subflow) {
 
 	go sf.WriteLoop()
 	go s.readLoop(sf)
+	if s.isServer {
+		sf.EnqueueCtrl(&Frame{Type: FrameHello, Seq: LocalCaps})
+	}
 	sf.SendPing()
 	s.notifySlot()
 }
@@ -98,19 +103,26 @@ func (s *Session) notifySlot() {
 	}
 }
 
-func (s *Session) dedupeSubflowID(cur *Subflow) {
+func (s *Session) applyHello(cur *Subflow, id uint32, name string, caps uint32) {
+	cur.peerCaps.Store(caps)
 	s.sfMu.Lock()
-	kept := s.subflows[:0]
-	for _, sf := range s.subflows {
-		if sf == cur {
-			kept = append(kept, sf)
-		} else if sf.ID == cur.ID {
-			sf.Close()
-		} else if sf.IsAlive() {
-			kept = append(kept, sf)
-		}
+	if name != "" {
+		cur.Name = name
 	}
-	s.subflows = kept
+	if id > 0 {
+		cur.ID = id
+		kept := s.subflows[:0]
+		for _, sf := range s.subflows {
+			if sf == cur {
+				kept = append(kept, sf)
+			} else if sf.ID == cur.ID {
+				sf.Close()
+			} else if sf.IsAlive() {
+				kept = append(kept, sf)
+			}
+		}
+		s.subflows = kept
+	}
 	s.sfMu.Unlock()
 }
 
@@ -179,17 +191,29 @@ func (s *Session) readLoop(sf *Subflow) {
 		case FrameOpen:
 			target := byte(f.Extra & 0xff)
 			addr := string(f.Payload)
-			st := newStream(s, f.StreamID, target, addr)
 			s.stMu.Lock()
-			if _, exists := s.streams[f.StreamID]; !exists && s.streams != nil {
-				s.streams[f.StreamID] = st
+			if s.streams == nil {
 				s.stMu.Unlock()
-				select {
-				case s.acceptCh <- st:
-				case <-s.closed:
-				}
-			} else {
+				break
+			}
+			if _, exists := s.streams[f.StreamID]; exists {
 				s.stMu.Unlock()
+				break
+			}
+			if _, recentlyClosed := s.closedStreams[f.StreamID]; recentlyClosed {
+				s.stMu.Unlock()
+				break // ignore late duplicate FrameOpen from slow subflow
+			}
+			st := newStream(s, f.StreamID, target, addr)
+			s.streams[f.StreamID] = st
+			s.stMu.Unlock()
+			// Non-blocking enqueue so readLoop NEVER stalls reading ACKs/PONGs on burst traffic
+			select {
+			case s.acceptCh <- st:
+			case <-s.closed:
+			default:
+				s.removeStream(f.StreamID)
+				sf.EnqueueCtrl(&Frame{Type: FrameRst, StreamID: f.StreamID})
 			}
 		case FrameFin:
 			if st := s.getStream(f.StreamID); st != nil {
@@ -208,13 +232,7 @@ func (s *Session) readLoop(sf *Subflow) {
 				sf.UpdatePingRTT(rtt)
 			}
 		case FrameHello:
-			if len(f.Payload) > 0 {
-				sf.Name = string(f.Payload)
-			}
-			if f.Extra > 0 {
-				sf.ID = f.Extra
-				s.dedupeSubflowID(sf)
-			}
+			s.applyHello(sf, f.Extra, string(f.Payload), f.Seq)
 		}
 	}
 }
@@ -227,8 +245,22 @@ func (s *Session) getStream(id uint32) *Stream {
 }
 
 func (s *Session) removeStream(id uint32) {
+	now := time.Now().Unix()
 	s.stMu.Lock()
 	delete(s.streams, id)
+	if s.closedStreams != nil {
+		s.closedStreams[id] = now
+		if len(s.closedStreams) > 2048 {
+			for k, ts := range s.closedStreams {
+				if now-ts > 60 {
+					delete(s.closedStreams, k)
+				}
+			}
+			if len(s.closedStreams) > 4096 {
+				s.closedStreams = make(map[uint32]int64, 64)
+			}
+		}
+	}
 	s.stMu.Unlock()
 }
 

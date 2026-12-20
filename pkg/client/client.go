@@ -179,7 +179,7 @@ func (c *Client) maintainSubflow(id uint32, r RelayEndpoint) {
 		}
 		sf := proto.NewSubflow(id, r.Name, conn, cc)
 		c.sess.AddSubflow(sf)
-		sf.EnqueueCtrl(&proto.Frame{Type: proto.FrameHello, Extra: id, Payload: []byte(r.Name)})
+		sf.EnqueueCtrl(&proto.Frame{Type: proto.FrameHello, Seq: proto.LocalCaps, Extra: id, Payload: []byte(r.Name)})
 		log.Printf("[mpstripe] subflow #%d (%s -> %s) connected", id, r.Name, r.Addr)
 
 		// Wait until this subflow dies or client stops

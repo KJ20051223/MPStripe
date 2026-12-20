@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import java.io.File;
 
@@ -14,6 +15,7 @@ public class MPStripeService extends Service {
     public static volatile boolean isRunning = false;
 
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private final SilentKeepAliveTrack silentAudio = new SilentKeepAliveTrack();
     private ConnectivityManager.NetworkCallback netCb;
     private volatile String lastLinkSig = null;
@@ -66,6 +68,14 @@ public class MPStripeService extends Service {
             if (pm != null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MPStripe::CoreLock");
                 wakeLock.acquire();
+            }
+        }
+        if (wifiLock == null) {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wm != null) {
+                // Use compatible HIGH_PERF lock (lower power than LOW_LATENCY, prevents screen-off Wi-Fi sleep drops)
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MPStripe::WifiLock");
+                wifiLock.acquire();
             }
         }
         if (!isRunning) {
@@ -130,6 +140,7 @@ public class MPStripeService extends Service {
         }
         try { NativeCore.stop(); } catch (Throwable ignored) {}
         silentAudio.stop();
+        if (wifiLock != null && wifiLock.isHeld()) { wifiLock.release(); wifiLock = null; }
         if (wakeLock != null && wakeLock.isHeld()) { wakeLock.release(); wakeLock = null; }
     }
 

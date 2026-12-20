@@ -25,8 +25,8 @@ var (
 func StartDashboard(uiAddr string, cfgPath string) string {
 	var startErr error
 	dashOnce.Do(func() {
-		debug.SetGCPercent(50)
-		debug.SetMemoryLimit(24 << 20)
+		debug.SetGCPercent(65)
+		debug.SetMemoryLimit(48 << 20)
 		mgr := manager.New(cfgPath)
 		if st := mgr.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
 			_ = mgr.Start()

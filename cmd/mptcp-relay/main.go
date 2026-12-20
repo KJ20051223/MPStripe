@@ -71,13 +71,60 @@ func (r *Resolver) ResolveTCP(target string) string {
 		}
 	}
 	resolved := net.JoinHostPort(chosen, port)
+	now := time.Now()
 	r.mu.Lock()
+	if len(r.cache) > 512 {
+		for k, v := range r.cache {
+			if now.After(v.exp) {
+				delete(r.cache, k)
+			}
+		}
+		if len(r.cache) > 1024 {
+			r.cache = make(map[string]struct {
+				addr string
+				exp  time.Time
+			})
+		}
+	}
 	r.cache[target] = struct {
 		addr string
 		exp  time.Time
-	}{addr: resolved, exp: time.Now().Add(30 * time.Second)}
+	}{addr: resolved, exp: now.Add(30 * time.Second)}
 	r.mu.Unlock()
 	return resolved
+}
+
+func sameListenPort(a, b string) bool {
+	if a == b {
+		return true
+	}
+	_, pa, ea := net.SplitHostPort(a)
+	_, pb, eb := net.SplitHostPort(b)
+	return ea == nil && eb == nil && pa != "" && pa == pb
+}
+
+// readPeekHandshake handles TCP fragmentation of the 48-byte MPStripe handshake
+// without stalling legacy protocols whose initial client message is <48 bytes.
+func readPeekHandshake(conn net.Conn, buf []byte) (int, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	n, err := conn.Read(buf)
+	if n == 0 {
+		_ = conn.SetReadDeadline(time.Time{})
+		return 0, err
+	}
+	if n < proto.HandshakeLen && err == nil {
+		// Brief 250ms window to assemble a split 48B handshake
+		_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		for n < proto.HandshakeLen {
+			m, rerr := conn.Read(buf[n:])
+			n += m
+			if rerr != nil {
+				break
+			}
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	return n, nil
 }
 
 func relayLegacy(src net.Conn, first []byte, remote string, dialer *net.Dialer, res *Resolver) {
@@ -135,10 +182,8 @@ func runTCP(rule Rule, res *Resolver, mp *MPServer, muxThisPort bool) {
 			if tc, ok := conn.(*net.TCPConn); ok {
 				_ = tc.SetNoDelay(true)
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 			buf := make([]byte, 4096)
-			n, err := conn.Read(buf)
-			_ = conn.SetReadDeadline(time.Time{})
+			n, err := readPeekHandshake(conn, buf)
 			if err != nil || n == 0 {
 				_ = conn.Close()
 				return
@@ -178,10 +223,17 @@ func main() {
 		mp = NewMPServer(cfg.MPStripe, res)
 		log.Printf("[mpstripe] enabled on mux_port=%s targets=%d", cfg.MPStripe.MuxPort, len(cfg.MPStripe.Targets))
 	}
+	muxMatched := false
 	for _, r := range cfg.Rules {
-		mux := mp != nil && cfg.MPStripe.MuxPort == r.Listen
+		mux := mp != nil && sameListenPort(cfg.MPStripe.MuxPort, r.Listen)
+		if mux {
+			muxMatched = true
+		}
 		go runTCP(r, res, mp, mux)
 		go runUDP(r, res)
+	}
+	if mp != nil && !muxMatched {
+		log.Printf("[mpstripe] WARNING: mux_port=%s did not match any TCP rule listen port!", cfg.MPStripe.MuxPort)
 	}
 	select {}
 }

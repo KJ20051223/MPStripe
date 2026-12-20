@@ -47,8 +47,9 @@ type Subflow struct {
 	closed    chan struct{}
 
 	alive       atomic.Bool
-	rttUs       atomic.Int64 // pure PING/PONG EWMA RTT in microseconds (0 = unmeasured)
-	baseRTTUs   atomic.Int64 // baseline minimum RTT for bufferbloat detection
+	peerCaps    atomic.Uint32 // peer negotiated capability flags (from FrameHello.Seq)
+	rttUs       atomic.Int64  // pure PING/PONG EWMA RTT in microseconds (0 = unmeasured)
+	baseRTTUs   atomic.Int64  // baseline minimum RTT for bufferbloat detection
 	ackCount    atomic.Uint32
 	inflight    atomic.Int32
 	cwnd        atomic.Int32
@@ -56,35 +57,50 @@ type Subflow struct {
 	slowStrikes atomic.Int32 // consecutive slow intervals under heavy load
 	rescueHits  atomic.Int32 // recent rescue count in current window
 
-	txChunks    atomic.Uint64
-	rxChunks    atomic.Uint64
-	txBytes     atomic.Uint64
-	rxBytes     atomic.Uint64
-	rxBps       atomic.Uint64
-	txBps       atomic.Uint64
-	prevRxBytes uint64
-	prevTxBytes uint64
-	lastRxTs    atomic.Int64
+	txChunks     atomic.Uint64
+	rxChunks     atomic.Uint64
+	txBytes      atomic.Uint64
+	rxBytes      atomic.Uint64
+	rxBps        atomic.Uint64
+	txBps        atomic.Uint64
+	prevRxBytes  uint64
+	prevTxBytes  uint64
+	lastSampleNs int64
+	lastRxTs     atomic.Int64
 }
 
 func NewSubflow(id uint32, name string, conn net.Conn, cc *CryptoConn) *Subflow {
+	now := time.Now()
 	sf := &Subflow{
-		ID:       id,
-		Name:     name,
-		conn:     conn,
-		cc:       cc,
-		hiCtrlCh: make(chan *Frame, HiCtrlQDepth),
-		ackCh:    make(chan *Frame, AckQDepth),
-		sendCh:   make(chan *Frame, SendQDepth),
-		closed:   make(chan struct{}),
+		ID:           id,
+		Name:         name,
+		conn:         conn,
+		cc:           cc,
+		hiCtrlCh:     make(chan *Frame, HiCtrlQDepth),
+		ackCh:        make(chan *Frame, AckQDepth),
+		sendCh:       make(chan *Frame, SendQDepth),
+		closed:       make(chan struct{}),
+		lastSampleNs: now.UnixNano(),
 	}
 	sf.alive.Store(true)
 	sf.cwnd.Store(InitCwnd)
-	sf.lastRxTs.Store(time.Now().UnixMilli())
+	sf.lastRxTs.Store(now.UnixMilli())
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
 	return sf
+}
+
+func (s *Subflow) decInflight() {
+	for {
+		cur := s.inflight.Load()
+		if cur <= 0 {
+			return
+		}
+		if s.inflight.CompareAndSwap(cur, cur-1) {
+			return
+		}
+	}
 }
 
 func (s *Subflow) Close() {
@@ -186,7 +202,15 @@ func (s *Subflow) EnqueueCtrl(f *Frame) bool {
 		case <-s.closed:
 			return false
 		default:
-			return false
+			// Brief backpressure before giving up so burst traffic does not drop ACKs and stall peer cwnd
+			select {
+			case s.ackCh <- f:
+				return true
+			case <-s.closed:
+				return false
+			case <-time.After(20 * time.Millisecond):
+				return false
+			}
 		}
 	}
 	// Critical control frames (OPEN / FIN / RST / WINDOW / PING / PONG / HELLO):
@@ -228,11 +252,16 @@ func (s *Subflow) writeOne(f *Frame) error {
 	return s.cc.WriteFrame(f)
 }
 
-func (s *Subflow) writeAckCoalesced(first *Frame) error {
+func (s *Subflow) writeAckCoalesced(first *Frame, ackTimer *time.Timer) error {
+	// Fall back to standard single FrameAck if peer has not advertised CapAckBatch
+	if (s.peerCaps.Load() & CapAckBatch) == 0 {
+		return s.writeOne(first)
+	}
 	const maxBatch = 8
 	var batch [maxBatch]*Frame
 	batch[0] = first
 	n := 1
+	var preempt *Frame
 
 	// Greedily drain already-queued ACKs first (zero wait)
 	for n < maxBatch {
@@ -245,38 +274,71 @@ func (s *Subflow) writeAckCoalesced(first *Frame) error {
 		}
 	}
 waitMore:
-	// If fewer than 4 ACKs and no high-priority ctrl pending, wait up to 4ms to coalesce bursts
-	// (cuts mobile 5G uplink ACK packets & server AES decrypts by ~75% with negligible latency)
+	// Wait up to 4ms to coalesce bursts, but IMMEDIATELY yield if any hiCtrl or data frame arrives
 	if n < 4 && len(s.hiCtrlCh) == 0 && len(s.sendCh) == 0 {
-		deadline := time.NewTimer(4 * time.Millisecond)
+		ackTimer.Reset(4 * time.Millisecond)
 		for n < 4 {
 			select {
 			case next := <-s.ackCh:
 				batch[n] = next
 				n++
+			case f := <-s.hiCtrlCh:
+				preempt = f
+				goto stopTimer
+			case f := <-s.sendCh:
+				preempt = f
+				goto stopTimer
 			case <-s.closed:
-				deadline.Stop()
+				if !ackTimer.Stop() {
+					select {
+					case <-ackTimer.C:
+					default:
+					}
+				}
 				return net.ErrClosed
-			case <-deadline.C:
+			case <-ackTimer.C:
 				goto flush
 			}
 		}
-		deadline.Stop()
+	stopTimer:
+		if !ackTimer.Stop() {
+			select {
+			case <-ackTimer.C:
+			default:
+			}
+		}
 	}
 flush:
+	var err error
 	if n == 1 {
-		return s.writeOne(first)
+		err = s.writeOne(first)
+	} else {
+		var buf [maxBatch * 8]byte
+		for i := 0; i < n; i++ {
+			binary.BigEndian.PutUint32(buf[i*8:i*8+4], batch[i].StreamID)
+			binary.BigEndian.PutUint32(buf[i*8+4:i*8+8], batch[i].Seq)
+		}
+		err = s.writeOne(&Frame{Type: FrameAckBatch, Payload: buf[:n*8]})
 	}
-	var buf [maxBatch * 8]byte
-	for i := 0; i < n; i++ {
-		binary.BigEndian.PutUint32(buf[i*8:i*8+4], batch[i].StreamID)
-		binary.BigEndian.PutUint32(buf[i*8+4:i*8+8], batch[i].Seq)
+	if err != nil {
+		return err
 	}
-	return s.writeOne(&Frame{Type: FrameAckBatch, Payload: buf[:n*8]})
+	if preempt != nil {
+		return s.writeOne(preempt)
+	}
+	return nil
 }
 
 func (s *Subflow) WriteLoop() {
 	defer s.Close()
+	ackTimer := time.NewTimer(time.Hour)
+	if !ackTimer.Stop() {
+		select {
+		case <-ackTimer.C:
+		default:
+		}
+	}
+	defer ackTimer.Stop()
 	for {
 		// Strict priority: critical ctrl > ACK > data
 		select {
@@ -297,7 +359,7 @@ func (s *Subflow) WriteLoop() {
 				return
 			}
 		case f := <-s.ackCh:
-			if err := s.writeAckCoalesced(f); err != nil {
+			if err := s.writeAckCoalesced(f, ackTimer); err != nil {
 				return
 			}
 		case f := <-s.sendCh:
@@ -308,25 +370,35 @@ func (s *Subflow) WriteLoop() {
 	}
 }
 
-// SampleRates updates smoothed 1-second RX/TX bytes-per-second rates.
+// SampleRates updates smoothed RX/TX bytes-per-second rates normalized by actual elapsed dt.
 func (s *Subflow) SampleRates() (rxBps, txBps uint64) {
+	nowNs := time.Now().UnixNano()
+	dtNs := nowNs - s.lastSampleNs
+	if dtNs < 100_000_000 { // guard against sub-100ms calls
+		dtNs = 100_000_000
+	}
+	s.lastSampleNs = nowNs
+
 	rxNow := s.rxBytes.Load()
 	txNow := s.txBytes.Load()
 	dRx := rxNow - s.prevRxBytes
 	dTx := txNow - s.prevTxBytes
 	s.prevRxBytes = rxNow
 	s.prevTxBytes = txNow
+
+	instRx := uint64(float64(dRx) * 1e9 / float64(dtNs))
+	instTx := uint64(float64(dTx) * 1e9 / float64(dtNs))
 	prevRx := s.rxBps.Load()
 	prevTx := s.txBps.Load()
-	if prevRx == 0 {
-		rxBps = dRx
+	if prevRx == 0 || dtNs > 4_000_000_000 {
+		rxBps = instRx
 	} else {
-		rxBps = (prevRx + dRx) / 2
+		rxBps = (prevRx + instRx) / 2
 	}
-	if prevTx == 0 {
-		txBps = dTx
+	if prevTx == 0 || dtNs > 4_000_000_000 {
+		txBps = instTx
 	} else {
-		txBps = (prevTx + dTx) / 2
+		txBps = (prevTx + instTx) / 2
 	}
 	s.rxBps.Store(rxBps)
 	s.txBps.Store(txBps)

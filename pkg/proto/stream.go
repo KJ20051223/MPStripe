@@ -11,6 +11,7 @@ import (
 const (
 	SmallFlowThreshold = 2  // first 2 chunks take lowest-RTT path; >=2 stripe across ALL healthy paths
 	WinUpdateThreshold = 48 // send WINDOW_UPDATE after consuming 48 chunks
+	MaxChunkRescues    = 3  // allow up to 3 cross-path rescues per stalled chunk
 )
 
 var (
@@ -19,11 +20,11 @@ var (
 )
 
 type sentChunk struct {
-	seq      uint32
-	subflow  *Subflow
-	frame    *Frame
-	sentAt   time.Time
-	rescued  bool
+	seq     uint32
+	subflow *Subflow
+	frame   *Frame
+	sentAt  time.Time
+	rescues int
 }
 
 // Stream is a single full-duplex logical TCP stream striped across all active subflows.
@@ -44,13 +45,13 @@ type Stream struct {
 	consumed   uint32
 
 	// Send side
-	txMu       sync.Mutex
-	nextTxSeq  uint32
-	sendWin    int32 // remaining remote receive window in chunks
-	winCond    *sync.Cond
-	unacked    map[uint32]*sentChunk
-	txClosed   bool
-	closed     atomic.Bool
+	txMu      sync.Mutex
+	nextTxSeq uint32
+	sendWin   int32 // remaining remote receive window in chunks
+	winCond   *sync.Cond
+	unacked   map[uint32]*sentChunk
+	txClosed  atomic.Bool
+	closed    atomic.Bool
 }
 
 func newStream(sess *Session, id uint32, target byte, targetAddr string) *Stream {
@@ -111,10 +112,10 @@ func (st *Stream) Write(p []byte) (int, error) {
 		copy(chunk, p[:n])
 
 		st.txMu.Lock()
-		for st.sendWin <= 0 && !st.txClosed && !st.closed.Load() {
+		for st.sendWin <= 0 && !st.txClosed.Load() && !st.closed.Load() {
 			st.winCond.Wait()
 		}
-		if st.txClosed || st.closed.Load() {
+		if st.txClosed.Load() || st.closed.Load() {
 			st.txMu.Unlock()
 			return written, ErrStreamClosed
 		}
@@ -126,7 +127,7 @@ func (st *Stream) Write(p []byte) (int, error) {
 
 		var sf *Subflow
 		for {
-			if st.closed.Load() || st.txClosed {
+			if st.closed.Load() || st.txClosed.Load() {
 				return written, ErrStreamClosed
 			}
 			picked, anyAlive := st.sess.pickSubflowWithBudget(seq)
@@ -145,29 +146,24 @@ func (st *Stream) Write(p []byte) (int, error) {
 			case <-time.After(15 * time.Millisecond):
 			}
 		}
-		sc := &sentChunk{seq: seq, subflow: sf, frame: f, sentAt: time.Now()}
+		// Enqueue BEFORE registering in unacked so Close() never decrements inflight for a chunk that failed to enqueue.
+		used := sf
+		if !used.EnqueueData(f) {
+			fb := st.sess.pickFallbackSubflow(sf.ID)
+			if fb == nil || !fb.EnqueueData(f) {
+				st.Close()
+				return written, ErrNoSubflow
+			}
+			used = fb
+		}
+		now := time.Now()
 		st.txMu.Lock()
-		if !st.closed.Load() {
-			st.unacked[seq] = sc
+		if !st.closed.Load() && st.unacked != nil {
+			st.unacked[seq] = &sentChunk{seq: seq, subflow: used, frame: f, sentAt: now}
+		} else {
+			used.decInflight()
 		}
 		st.txMu.Unlock()
-		if !sf.EnqueueData(f) {
-			fb := st.sess.pickFallbackSubflow(sf.ID)
-			if fb == nil {
-				st.Close()
-				return written, ErrNoSubflow
-			}
-			st.txMu.Lock()
-			if cur, ok := st.unacked[seq]; ok {
-				cur.subflow = fb
-				cur.sentAt = time.Now()
-			}
-			st.txMu.Unlock()
-			if !fb.EnqueueData(f) {
-				st.Close()
-				return written, ErrNoSubflow
-			}
-		}
 
 		written += n
 		p = p[n:]
@@ -177,11 +173,10 @@ func (st *Stream) Write(p []byte) (int, error) {
 
 func (st *Stream) CloseWrite() error {
 	st.txMu.Lock()
-	if st.txClosed {
+	if st.txClosed.Swap(true) {
 		st.txMu.Unlock()
 		return nil
 	}
-	st.txClosed = true
 	finalSeq := st.nextTxSeq
 	st.winCond.Broadcast()
 	st.txMu.Unlock()
@@ -194,12 +189,10 @@ func (st *Stream) Close() error {
 		return nil
 	}
 	st.txMu.Lock()
-	st.txClosed = true
+	st.txClosed.Store(true)
 	for _, sc := range st.unacked {
 		if sc.subflow != nil {
-			if cur := sc.subflow.inflight.Add(-1); cur < 0 {
-				sc.subflow.inflight.Store(0)
-			}
+			sc.subflow.decInflight()
 		}
 	}
 	st.unacked = nil
@@ -264,13 +257,14 @@ func (st *Stream) onFin(finalSeq uint32) {
 
 func (st *Stream) onAck(seq uint32) {
 	st.txMu.Lock()
-	sc, ok := st.unacked[seq]
-	if ok {
+	var ackSF *Subflow
+	if sc, ok := st.unacked[seq]; ok {
+		ackSF = sc.subflow
 		delete(st.unacked, seq)
 	}
 	st.txMu.Unlock()
-	if ok && sc.subflow != nil {
-		sc.subflow.OnAck()
+	if ackSF != nil {
+		ackSF.OnAck()
 		st.sess.notifySlot()
 	}
 }
@@ -287,12 +281,10 @@ func (st *Stream) onReset() {
 		return
 	}
 	st.txMu.Lock()
-	st.txClosed = true
+	st.txClosed.Store(true)
 	for _, sc := range st.unacked {
 		if sc.subflow != nil {
-			if cur := sc.subflow.inflight.Add(-1); cur < 0 {
-				sc.subflow.inflight.Store(0)
-			}
+			sc.subflow.decInflight()
 		}
 	}
 	st.unacked = nil
@@ -306,6 +298,12 @@ func (st *Stream) onReset() {
 	st.sess.removeStream(st.ID)
 }
 
+type rescueCand struct {
+	seq   uint32
+	oldSF *Subflow
+	frame *Frame
+}
+
 // rescueStalled detects chunks stuck on a throttled/broken subflow and retransmits them on a fast path.
 func (st *Stream) rescueStalled(now time.Time, threshold time.Duration) {
 	st.txMu.Lock()
@@ -313,35 +311,35 @@ func (st *Stream) rescueStalled(now time.Time, threshold time.Duration) {
 		st.txMu.Unlock()
 		return
 	}
-	var toRescue []*sentChunk
+	var cands []rescueCand
 	for _, sc := range st.unacked {
-		if !sc.subflow.IsAlive() || (!sc.rescued && now.Sub(sc.sentAt) > threshold) {
-			toRescue = append(toRescue, sc)
+		if sc.subflow == nil {
+			continue
+		}
+		if !sc.subflow.IsAlive() || (sc.rescues < MaxChunkRescues && now.Sub(sc.sentAt) > threshold) {
+			cands = append(cands, rescueCand{seq: sc.seq, oldSF: sc.subflow, frame: sc.frame})
 		}
 	}
 	st.txMu.Unlock()
 
-	for _, sc := range toRescue {
-		badID := uint32(0)
-		if sc.subflow != nil {
-			badID = sc.subflow.ID
-			sc.subflow.rescueHits.Add(1)
-			if cur := sc.subflow.inflight.Add(-1); cur < 0 {
-				sc.subflow.inflight.Store(0)
-			}
-		}
-		alt := st.sess.pickFallbackSubflow(badID)
-		if alt == nil {
+	for _, c := range cands {
+		alt := st.sess.pickFallbackSubflow(c.oldSF.ID)
+		if alt == nil || !alt.EnqueueData(c.frame) {
 			continue
 		}
-		if alt.EnqueueData(sc.frame) {
-			st.txMu.Lock()
-			if cur, ok := st.unacked[sc.seq]; ok {
-				cur.subflow = alt
-				cur.sentAt = time.Now()
-				cur.rescued = true
-			}
+		st.txMu.Lock()
+		cur, ok := st.unacked[c.seq]
+		if ok && !st.closed.Load() && cur.subflow == c.oldSF {
+			c.oldSF.rescueHits.Add(1)
+			c.oldSF.decInflight()
+			cur.subflow = alt
+			cur.sentAt = time.Now()
+			cur.rescues++
 			st.txMu.Unlock()
+			st.sess.notifySlot()
+		} else {
+			st.txMu.Unlock()
+			alt.decInflight()
 		}
 	}
 }
