@@ -47,6 +47,7 @@ type Client struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	mu       sync.Mutex
+	wakeCh   chan struct{}
 	closers  []io.Closer
 }
 
@@ -70,7 +71,22 @@ func New(cfg Config) (*Client, error) {
 		psk:    []byte(cfg.PSK),
 		sess:   proto.NewSession(sid, false),
 		stopCh: make(chan struct{}),
+		wakeCh: make(chan struct{}),
 	}, nil
+}
+
+func (c *Client) wakeDialers() {
+	c.mu.Lock()
+	close(c.wakeCh)
+	c.wakeCh = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *Client) getWakeCh() <-chan struct{} {
+	c.mu.Lock()
+	ch := c.wakeCh
+	c.mu.Unlock()
+	return ch
 }
 
 func (c *Client) Start() error {
@@ -107,6 +123,7 @@ func (c *Client) Reconnect() {
 	if c.sess != nil {
 		c.sess.DropAllSubflows()
 	}
+	c.wakeDialers()
 }
 
 func (c *Client) Stop() {
@@ -139,8 +156,8 @@ func (c *Client) addCloser(cl io.Closer) {
 }
 
 func (c *Client) maintainSubflow(id uint32, r RelayEndpoint) {
-	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 15 * time.Second}
-	backoff := 2 * time.Second
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}
+	backoff := 1 * time.Second
 	for {
 		select {
 		case <-c.stopCh:
@@ -151,15 +168,17 @@ func (c *Client) maintainSubflow(id uint32, r RelayEndpoint) {
 		if err != nil {
 			select {
 			case <-time.After(backoff):
-				if backoff < 10*time.Second {
-					backoff += 2 * time.Second
+				if backoff < 5*time.Second {
+					backoff += 1 * time.Second
 				}
+			case <-c.getWakeCh():
+				backoff = 1 * time.Second
 			case <-c.stopCh:
 				return
 			}
 			continue
 		}
-		backoff = 2 * time.Second
+		backoff = 1 * time.Second
 		if tc, ok := conn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 		}
@@ -193,7 +212,8 @@ func (c *Client) maintainSubflow(id uint32, r RelayEndpoint) {
 		}
 		log.Printf("[mpstripe] subflow #%d (%s) disconnected, reconnecting...", id, r.Name)
 		select {
-		case <-time.After(1 * time.Second):
+		case <-time.After(800 * time.Millisecond):
+		case <-c.getWakeCh():
 		case <-c.stopCh:
 			return
 		}
@@ -221,6 +241,12 @@ func (c *Client) startForward(fw ForwardRule) error {
 				defer lc.Close()
 				if tc, ok := lc.(*net.TCPConn); ok {
 					_ = tc.SetNoDelay(true)
+				}
+				if c.sess.SubflowCount() == 0 {
+					c.wakeDialers()
+					for i := 0; i < 20 && c.sess.SubflowCount() == 0; i++ {
+						time.Sleep(150 * time.Millisecond)
+					}
 				}
 				st, err := c.sess.OpenStream(fw.Target, "")
 				if err != nil {

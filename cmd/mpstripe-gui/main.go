@@ -51,9 +51,28 @@ func main() {
 	}
 
 	mgr := manager.New(*cfgFlag)
-	if st := mgr.State(); st.Config.PSK != "" && len(st.Config.Relays) > 0 {
-		_ = mgr.Start()
+	autoStart := func() {
+		st := mgr.State()
+		if st.Config.PSK == "" || len(st.Config.Relays) == 0 {
+			return
+		}
+		for i := 0; i < 6; i++ {
+			if err := mgr.Start(); err == nil {
+				return
+			}
+			time.Sleep(2 * time.Second)
+		}
 	}
+	go autoStart()
+
+	watchNetworkChanges(func() {
+		st := mgr.State()
+		if st.Running {
+			mgr.Reconnect()
+		} else if st.Config.PSK != "" && len(st.Config.Relays) > 0 {
+			_ = mgr.Start()
+		}
+	})
 
 	handler := webui.NewHandler(mgr, webui.Options{
 		AutostartSupported: autostartSupported,
