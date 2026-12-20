@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import UIKit
 
-/// Plays an in-memory 44.1kHz silent PCM loop with `.mixWithOthers` so iOS keeps the
+/// Plays an in-memory 16kHz 16-bit silent PCM loop with `.mixWithOthers` so iOS keeps the
 /// in-process MPStripe core alive in background without interrupting music, videos, or calls.
 final class SilentAudioKeepAlive: ObservableObject {
     @Published var isEnabled: Bool {
@@ -11,10 +11,13 @@ final class SilentAudioKeepAlive: ObservableObject {
             isEnabled ? start() : stop()
         }
     }
+    @Published private(set) var isPlaying = false
+    @Published private(set) var lastError = ""
 
     private var player: AVAudioPlayer?
     private var obsInt: NSObjectProtocol?
     private var obsReset: NSObjectProtocol?
+    private var obsRoute: NSObjectProtocol?
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
     init() {
@@ -28,12 +31,20 @@ final class SilentAudioKeepAlive: ObservableObject {
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: nil, queue: .main
         ) { [weak self] _ in self?.player = nil; self?.ensurePlaying() }
+        obsRoute = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isEnabled else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.ensurePlaying() }
+        }
         if saved { start() }
     }
 
     deinit {
         if let obsInt { NotificationCenter.default.removeObserver(obsInt) }
         if let obsReset { NotificationCenter.default.removeObserver(obsReset) }
+        if let obsRoute { NotificationCenter.default.removeObserver(obsRoute) }
         stop()
     }
 
@@ -70,18 +81,27 @@ final class SilentAudioKeepAlive: ObservableObject {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
             if player == nil {
-                player = try AVAudioPlayer(data: Self.makeSilentWAV())
+                player = try AVAudioPlayer(data: Self.makeSilentWAV(), fileTypeHint: AVFileType.wav.rawValue)
                 player?.numberOfLoops = -1
                 player?.volume = 0.01
                 player?.prepareToPlay()
             }
-            if player?.isPlaying == false { player?.play() }
-        } catch {}
+            if player?.isPlaying == false {
+                _ = player?.play()
+            }
+            isPlaying = (player?.isPlaying == true)
+            lastError = isPlaying ? "" : "AVAudioPlayer failed to start"
+        } catch {
+            isPlaying = false
+            lastError = error.localizedDescription
+        }
     }
 
     func stop() {
         player?.stop()
         player = nil
+        isPlaying = false
+        lastError = ""
         endBackgroundTransition()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -90,23 +110,29 @@ final class SilentAudioKeepAlive: ObservableObject {
         guard let info = note.userInfo,
               let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-        if type == .ended && isEnabled {
+        if type == .began {
+            isPlaying = false
+        } else if type == .ended && isEnabled {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.start() }
         }
     }
 
     private static func makeSilentWAV() -> Data {
-        let sampleRate: UInt32 = 8000
-        let dataSize: UInt32 = sampleRate * 10 // 10s of ultra-low-power 8-bit mono PCM silence (~80KB)
+        let sampleRate: UInt32 = 16000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+        let dataSize: UInt32 = byteRate * 4 // 4s of 16-bit 16kHz mono PCM silence (~128KB)
         var wav = Data(capacity: Int(44 + dataSize))
         func le32(_ v: UInt32) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 4)) }
         func le16(_ v: UInt16) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 2)) }
         wav.append(contentsOf: "RIFF".utf8); le32(36 + dataSize)
         wav.append(contentsOf: "WAVEfmt ".utf8); le32(16)
-        le16(1); le16(1); le32(sampleRate); le32(sampleRate)
-        le16(1); le16(8)
+        le16(1); le16(channels); le32(sampleRate); le32(byteRate)
+        le16(blockAlign); le16(bitsPerSample)
         wav.append(contentsOf: "data".utf8); le32(dataSize)
-        wav.append(Data(repeating: 0x80, count: Int(dataSize)))
+        wav.append(Data(count: Int(dataSize)))
         return wav
     }
 }

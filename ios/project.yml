@@ -9,8 +9,8 @@ targets:
     platform: iOS
     sources:
       - path: App
-    info:
-      path: App/Info.plist
+        excludes:
+          - Info.plist
     dependencies:
       - framework: MPStripeCore.xcframework
         embed: false
@@ -19,6 +19,10 @@ targets:
       - sdk: WebKit.framework
     settings:
       base:
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        MARKETING_VERSION: "1.4.3"
+        CURRENT_PROJECT_VERSION: "11"
         PRODUCT_BUNDLE_IDENTIFIER: org.mpstripe.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.9"

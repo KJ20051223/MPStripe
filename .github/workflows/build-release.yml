@@ -51,6 +51,8 @@ jobs:
             -configuration Release -sdk iphoneos -arch arm64 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CONFIGURATION_BUILD_DIR="$PWD/build" build
+          plutil -p build/MPStripe.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" build/MPStripe.app/Info.plist | grep -qx "audio"
           mkdir -p Payload
           cp -R build/MPStripe.app Payload/MPStripe.app
           zip -qry MPStripe-iOS.ipa Payload

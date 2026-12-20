@@ -33,9 +33,11 @@ struct MPStripeApp: App {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Circle()
-                        .fill(keepAlive.isEnabled ? Color.green : Color.gray)
+                        .fill(!keepAlive.isEnabled ? Color.gray : (keepAlive.isPlaying ? Color.green : Color.orange))
                         .frame(width: 8, height: 8)
-                    Text("iOS 后台静音保活")
+                    Text(!keepAlive.isEnabled
+                         ? "iOS 后台静音保活（已关闭）"
+                         : (keepAlive.isPlaying ? "iOS 后台静音保活（运行中）" : "iOS 后台静音保活（待激活）"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
                     Spacer()
@@ -64,6 +66,7 @@ struct MPStripeApp: App {
             .preferredColorScheme(.dark)
             .onAppear {
                 netWatch.start()
+                keepAlive.ensurePlaying()
                 let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
                 let cfgPath = docs.appendingPathComponent("config.json").path
                 let err = MobileStartDashboard("127.0.0.1:28080", cfgPath)
@@ -76,7 +79,7 @@ struct MPStripeApp: App {
             .onChange(of: scenePhase) { phase in
                 if phase == .background {
                     keepAlive.beginBackgroundTransition()
-                } else if phase == .active {
+                } else if phase == .inactive || phase == .active {
                     keepAlive.ensurePlaying()
                 }
             }
