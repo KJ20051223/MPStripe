@@ -52,7 +52,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CONFIGURATION_BUILD_DIR="$PWD/build" build
           plutil -p build/MPStripe.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" build/MPStripe.app/Info.plist | grep -qx "audio"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" build/MPStripe.app/Info.plist | grep -q "audio"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" build/MPStripe.app/Info.plist | grep -q "location"
           mkdir -p Payload
           cp -R build/MPStripe.app Payload/MPStripe.app
           zip -qry MPStripe-iOS.ipa Payload

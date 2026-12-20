@@ -21,6 +21,12 @@ struct WebConsoleView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.uiDelegate = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "iosCopy")
+    }
+
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler {
         func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "iosCopy", let text = message.body as? String {

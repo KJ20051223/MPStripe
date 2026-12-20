@@ -15,6 +15,7 @@ final class SilentAudioKeepAlive: ObservableObject {
     @Published private(set) var lastError = ""
 
     private var player: AVAudioPlayer?
+    private var watchdog: Timer?
     private var obsInt: NSObjectProtocol?
     private var obsReset: NSObjectProtocol?
     private var obsRoute: NSObjectProtocol?
@@ -38,14 +39,28 @@ final class SilentAudioKeepAlive: ObservableObject {
             guard let self, self.isEnabled else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.ensurePlaying() }
         }
+        startWatchdog()
         if saved { start() }
     }
 
     deinit {
+        watchdog?.invalidate()
         if let obsInt { NotificationCenter.default.removeObserver(obsInt) }
         if let obsReset { NotificationCenter.default.removeObserver(obsReset) }
         if let obsRoute { NotificationCenter.default.removeObserver(obsRoute) }
         stop()
+    }
+
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        let t = Timer(timeInterval: 20.0, repeats: true) { [weak self] _ in
+            guard let self, self.isEnabled else { return }
+            if self.player?.isPlaying != true {
+                self.start()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watchdog = t
     }
 
     func ensurePlaying() {
@@ -132,7 +147,15 @@ final class SilentAudioKeepAlive: ObservableObject {
         le16(1); le16(channels); le32(sampleRate); le32(byteRate)
         le16(blockAlign); le16(bitsPerSample)
         wav.append(contentsOf: "data".utf8); le32(dataSize)
-        wav.append(Data(count: Int(dataSize)))
+        // 1-LSB (-90 dBFS) sub-audible dither prevents iOS mediaserverd from suspending all-zero silence.
+        var pcm = Data(count: Int(dataSize))
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in stride(from: 0, to: samples.count, by: 64) {
+                samples[i] = (i & 64) == 0 ? 1 : -1
+            }
+        }
+        wav.append(pcm)
         return wav
     }
 }

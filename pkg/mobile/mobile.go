@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"runtime"
 	"runtime/debug"
 	"sync"
 
@@ -60,6 +61,18 @@ func ReconnectDashboard() {
 func StopDashboard() {
 	if dashMgr != nil {
 		dashMgr.Stop()
+	}
+}
+
+// SetBackgroundMode tunes Go memory limit and releases unused heap pages back to iOS
+// when entering background so Jetsam is far less likely to terminate the app.
+func SetBackgroundMode(bg bool) {
+	if bg {
+		debug.SetMemoryLimit(24 << 20)
+		runtime.GC()
+		debug.FreeOSMemory()
+	} else {
+		debug.SetMemoryLimit(48 << 20)
 	}
 }
 

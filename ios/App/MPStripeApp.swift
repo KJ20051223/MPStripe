@@ -1,3 +1,4 @@
+import CoreLocation
 import MPStripeCore
 import Network
 import SwiftUI
@@ -24,38 +25,76 @@ final class NetworkWatch: ObservableObject {
 struct MPStripeApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var keepAlive = SilentAudioKeepAlive()
+    @StateObject private var locKeepAlive = LocationKeepAlive()
     @StateObject private var netWatch = NetworkWatch()
     @State private var ready = false
+    @State private var inBackground = false
     @State private var errText = ""
+
+    private var locLabel: String {
+        if !locKeepAlive.isEnabled { return "超强防杀（关闭）" }
+        switch locKeepAlive.authStatus {
+        case .authorizedAlways: return "超强防杀（常驻）"
+        case .authorizedWhenInUse: return "超强防杀（改始终）"
+        case .denied, .restricted: return "超强防杀（去授权）"
+        default: return "超强防杀（待授权）"
+        }
+    }
+
+    private var locColor: Color {
+        if !locKeepAlive.isEnabled { return .gray }
+        return locKeepAlive.authStatus == .authorizedAlways ? .green : (locKeepAlive.isActive ? .teal : .orange)
+    }
 
     var body: some Scene {
         WindowGroup {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(!keepAlive.isEnabled ? Color.gray : (keepAlive.isPlaying ? Color.green : Color.orange))
-                        .frame(width: 8, height: 8)
-                    Text(!keepAlive.isEnabled
-                         ? "iOS 后台静音保活（已关闭）"
-                         : (keepAlive.isPlaying ? "iOS 后台静音保活（运行中）" : "iOS 后台静音保活（待激活）"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                    Spacer()
-                    Toggle("", isOn: $keepAlive.isEnabled)
-                        .labelsHidden()
-                        .tint(.green)
+                VStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(!keepAlive.isEnabled ? Color.gray : (keepAlive.isPlaying ? Color.green : Color.orange))
+                            .frame(width: 8, height: 8)
+                        Text(!keepAlive.isEnabled
+                             ? "静音保活（已关闭）"
+                             : (keepAlive.isPlaying ? "静音保活（运行中）" : "静音保活（待激活）"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Toggle("", isOn: $keepAlive.isEnabled)
+                            .labelsHidden()
+                            .tint(.green)
+                    }
+                    HStack(spacing: 8) {
+                        Circle().fill(locColor).frame(width: 8, height: 8)
+                        Text(locLabel)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                        if locKeepAlive.isEnabled && locKeepAlive.authStatus != .authorizedAlways {
+                            Button("设置") { locKeepAlive.openSettings() }
+                                .font(.system(size: 11, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color.blue.opacity(0.35))
+                                .foregroundColor(.white)
+                                .cornerRadius(6)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $locKeepAlive.isEnabled)
+                            .labelsHidden()
+                            .tint(.green)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
                 .background(Color(red: 17/255, green: 26/255, blue: 46/255))
 
-                if ready, let url = URL(string: "http://127.0.0.1:28080/") {
+                if ready && !inBackground, let url = URL(string: "http://127.0.0.1:28080/") {
                     WebConsoleView(url: url)
                         .ignoresSafeArea(edges: .bottom)
                 } else {
                     VStack(spacing: 12) {
                         ProgressView().tint(.white)
-                        Text(errText.isEmpty ? "正在启动 MPStripe 核心..." : errText)
+                        Text(inBackground ? "后台低内存运行中..." : (errText.isEmpty ? "正在启动 MPStripe 核心..." : errText))
                             .font(.footnote)
                             .foregroundColor(.gray)
                     }
@@ -67,6 +106,7 @@ struct MPStripeApp: App {
             .onAppear {
                 netWatch.start()
                 keepAlive.ensurePlaying()
+                locKeepAlive.ensureRunning()
                 let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
                 let cfgPath = docs.appendingPathComponent("config.json").path
                 let err = MobileStartDashboard("127.0.0.1:28080", cfgPath)
@@ -78,8 +118,16 @@ struct MPStripeApp: App {
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .background {
+                    inBackground = true
+                    MobileSetBackgroundMode(true)
                     keepAlive.beginBackgroundTransition()
-                } else if phase == .inactive || phase == .active {
+                    locKeepAlive.ensureRunning()
+                } else if phase == .active {
+                    inBackground = false
+                    MobileSetBackgroundMode(false)
+                    keepAlive.ensurePlaying()
+                    locKeepAlive.ensureRunning()
+                } else if phase == .inactive {
                     keepAlive.ensurePlaying()
                 }
             }
