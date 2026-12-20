@@ -146,24 +146,45 @@ func (st *Stream) Write(p []byte) (int, error) {
 			case <-time.After(15 * time.Millisecond):
 			}
 		}
-		// Enqueue BEFORE registering in unacked so Close() never decrements inflight for a chunk that failed to enqueue.
+		// Pre-register seq with subflow=nil so an ultra-low-latency ACK can never outrun unacked insertion,
+		// while Close() never decrements inflight for a chunk that failed to enqueue.
+		now := time.Now()
+		st.txMu.Lock()
+		if st.closed.Load() || st.unacked == nil {
+			st.txMu.Unlock()
+			return written, ErrStreamClosed
+		}
+		st.unacked[seq] = &sentChunk{seq: seq, subflow: nil, frame: f, sentAt: now}
+		st.txMu.Unlock()
+
 		used := sf
 		if !used.EnqueueData(f) {
 			fb := st.sess.pickFallbackSubflow(sf.ID)
 			if fb == nil || !fb.EnqueueData(f) {
+				st.txMu.Lock()
+				delete(st.unacked, seq)
+				st.txMu.Unlock()
 				st.Close()
 				return written, ErrNoSubflow
 			}
 			used = fb
 		}
-		now := time.Now()
+		earlyAcked := false
 		st.txMu.Lock()
-		if !st.closed.Load() && st.unacked != nil {
-			st.unacked[seq] = &sentChunk{seq: seq, subflow: used, frame: f, sentAt: now}
+		if cur, ok := st.unacked[seq]; ok && !st.closed.Load() {
+			cur.subflow = used
+			cur.sentAt = time.Now()
+		} else if !st.closed.Load() {
+			// ACK already arrived and removed seq before we returned from EnqueueData
+			earlyAcked = true
 		} else {
 			used.decInflight()
 		}
 		st.txMu.Unlock()
+		if earlyAcked {
+			used.OnAck()
+			st.sess.notifySlot()
+		}
 
 		written += n
 		p = p[n:]
