@@ -118,7 +118,6 @@ final class SilentAudioKeepAlive: ObservableObject {
         isPlaying = false
         lastError = ""
         endBackgroundTransition()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func handleInterruption(_ note: Notification) {

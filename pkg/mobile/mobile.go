@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"runtime"
@@ -74,6 +75,35 @@ func SetBackgroundMode(bg bool) {
 	} else {
 		debug.SetMemoryLimit(48 << 20)
 	}
+}
+
+// DashboardSummary returns a compact one-line live status string for iOS PiP overlay.
+func DashboardSummary() string {
+	if dashMgr == nil {
+		return "核心启动中"
+	}
+	st := dashMgr.State()
+	if !st.Running {
+		return "待启动聚合"
+	}
+	alive, total := 0, 0
+	var minRTT float64
+	for _, sf := range st.Subflows {
+		total++
+		if sf.Alive {
+			alive++
+			if sf.RTTMs > 0 && (minRTT == 0 || sf.RTTMs < minRTT) {
+				minRTT = sf.RTTMs
+			}
+		}
+	}
+	if total == 0 {
+		return "运行中 · 连接前置..."
+	}
+	if minRTT > 0 {
+		return fmt.Sprintf("%d/%d 路在线 · %.0fms", alive, total, minRTT)
+	}
+	return fmt.Sprintf("%d/%d 路在线", alive, total)
 }
 
 // Start starts a standalone client from a raw JSON config (for PacketTunnelProvider).
